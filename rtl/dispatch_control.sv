@@ -1,4 +1,3 @@
-// 2-wide, prefix-only dispatch acceptance. IMPLEMENTED combinational helper.
 module dispatch_control #(
     parameter int unsigned IQ_DEPTH = 8
 ) (

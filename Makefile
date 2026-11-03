@@ -7,7 +7,7 @@ RTL_ALL := $(sort $(wildcard rtl/*.sv))
 VFLAGS := --sv --timing --assert -Wall -Wno-fatal -j 2
 
 .DEFAULT_GOAL := help
-.PHONY: help setup files lint lint-all test test-iq test-dispatch test-alu waves clean
+.PHONY: help setup files lint lint-all test test-iq test-dispatch test-alu waves clean test-backend-dispatch test-weakeup
 
 help:
 	@echo 'ECE 180DA/DW - full backend RTL starter'
@@ -60,3 +60,27 @@ waves: setup
 
 clean:
 	rm -rf build
+
+
+test-backend-dispatch: setup
+	@mkdir -p build/backend_dispatch/obj
+	$(VERILATOR) --binary $(VFLAGS) \
+		--top-module tb_backend_dispatch \
+		--Mdir build/backend_dispatch/obj \
+		$(COMMON) \
+		rtl/dispatch_control.sv \
+		rtl/issue_queue.sv \
+		rtl/csr_control.sv \
+		rtl/backend_top.sv \
+		tb/tb_backend_dispatch.sv
+	./build/backend_dispatch/obj/Vtb_backend_dispatch
+
+test-wakeup: setup
+	@mkdir -p build/wakeup/obj
+	$(VERILATOR) --binary $(VFLAGS) \
+		--top-module tb_wakeup_select \
+		--Mdir build/wakeup/obj \
+		$(PKG) \
+		rtl/wakeup_select.sv \
+		tb/tb_wakeup_select.sv
+	./build/wakeup/obj/Vtb_wakeup_select

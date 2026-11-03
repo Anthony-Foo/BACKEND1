@@ -1,0 +1,12 @@
+# Verilator and Make-generated build artifacts
+/build/
+/obj_dir/
+
+# Simulation waveforms
+*.vcd
+*.fst
+
+# Local editor and OS files
+.vscode/
+.DS_Store
+Thumbs.db

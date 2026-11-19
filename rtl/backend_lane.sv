@@ -50,6 +50,7 @@ module backend_lane
     logic [XLEN-1:0] w_val, w_next_pc;
 
     // Valid and u bits: need reset, go through the gates
+    //hi
     always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
             r_v <= 1'b0;

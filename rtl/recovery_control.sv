@@ -20,13 +20,15 @@ module recovery_control
     logic resolve, wrong;
 
     always_comb begin
-        resolve      = w_v_br_i && 
+        resolve      = w_v_br_i && // IS valid branch or jump instruction
                        (w_uop_i.decoded.uop_class == UOP_BRANCH  || 
                         w_uop_i.decoded.uop_class == UOP_JUMP);
-        wrong        = (w_next_pc_i != w_uop_i.decoded.predicted_next_pc);
-        squash_o     = resolve && wrong;
-        clear_spec_o = resolve && !wrong;
+        wrong        = (w_next_pc_i != w_uop_i.decoded.predicted_next_pc); // Compute if incorrect PC
 
+        squash_o     = resolve && wrong; // Squash unresolved branches if mispredict
+        clear_spec_o = resolve && !wrong; // Clear under_unresolved_branch bit if correct prediction
+
+        // Set outputs
         branch_resolve_valid_o = resolve;
         branch_mispredict_o    = squash_o;
         branch_result_tag_o    = w_uop_i.rob_tag;

@@ -11,6 +11,9 @@ module csr_control
     input  renamed_uop_t        req_uop_i,
     input  logic [XLEN-1:0]     rs1_value_i,
 
+    // From the LSU
+    input  logic                lsu_busy_i, // Stores still queued, ACTIVATE must wait
+
     // Retirement from the frontend
     input  logic                retire_valid_i,
     input  rob_tag_t            retire_tag_i,
@@ -40,6 +43,7 @@ module csr_control
 
     // Pending write register (holds write instruction before committing)
     logic            pend_v;
+    logic            pend_retired; // Instruction retired, write still waiting on busy
     logic [11:0]     pend_addr;
     logic [31:0]     pend_val;
     rob_tag_t        pend_tag;
@@ -69,13 +73,7 @@ module csr_control
                 csr_address_exists = 1'b1;
                 old_val = len_q; // Read LENGTH
             end
-            default: begin
-                op                 = '0;
-                we                 = 1'b0;
-                old_val            = '0;
-                new_val            = '0;
-                csr_address_exists = 1'b0;             
-            end
+            default: ;
         endcase
 
         // Identify and store operand
@@ -100,13 +98,23 @@ module csr_control
     logic commit;
     assign commit = pend_v && retire_valid_i && (retire_tag_i == pend_tag); // Commit if pending value exists and instruction retired
 
+    // Compute if allowed to write and hold ACTIVATE condition
+    logic do_write;
+    assign do_write = (commit || pend_retired) && !((pend_addr == CSR_ACC_ACTIVATE) && lsu_busy_i);
+
     // Sequential logic for result register and pending write register
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    always_ff @(posedge clk_i) begin
         if (!rst_ni) begin
-            pend_v <= 1'b0;
-            res_v <= 1'b0;
+            pend_v       <= 1'b0;
+            pend_retired <= 1'b0;
+            res_v        <= 1'b0;
+        end else if (do_write) begin
+            pend_v       <= 1'b0;
+            pend_retired <= 1'b0;
+            res_v        <= 1'b0;
         end else if (commit) begin
-            pend_v <= 1'b0;
+            pend_retired <= 1'b1;
+            res_v        <= 1'b0;
         end else if (req_valid_i) begin
             // Store values in pending write register
             if (we) begin
@@ -129,14 +137,14 @@ module csr_control
     end
 
     // Sequential logic for CSR registers
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    always_ff @(posedge clk_i) begin
         if (!rst_ni) begin
             act_q <= '0;
             loc_q <= '0;
             len_q <= '0;
         end else begin
-            if (commit) begin
-                // Write to CSR registers if commit is HIGH
+            if (do_write) begin
+                // Write to CSR registers once retired
                 case (pend_addr)
                     CSR_ACC_ACTIVATE: if (!act_q[0]) act_q <= {1'b0, pend_val[0]};
                     CSR_ACC_MEMORY_LOCATION: loc_q <= pend_val;

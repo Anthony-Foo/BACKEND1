@@ -30,7 +30,7 @@ module memory_issue
     assign capture = !mi_v && in_valid_i; // Capture HIGH if register empty and valid input instruction
     assign clear = mi_v && issue_ready_i; // Clear HIGH when handshake occurs
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    always_ff @(posedge clk_i) begin
         if (!rst_ni) begin
             mi_v   <= 1'b0;
         end else if (clear) begin

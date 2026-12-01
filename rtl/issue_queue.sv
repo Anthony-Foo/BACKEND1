@@ -176,13 +176,19 @@ module issue_queue #(
                   dispatch_bundle_i.lane0.pdst);
         end
 
-        if (branch_resolve_valid_i && branch_mispredict_i) begin
+        if (branch_resolve_valid_i) begin
             for (int i = 0; i < IQ_DEPTH; i++) begin
-                if (entries_q[i].valid &&
-                    is_younger_than_branch(
-                        entries_q[i].uop.rob_tag,
-                        branch_result_tag_i)) begin
-                    entries_d[i] = '0;
+                // Apply recovery to the next state, including simultaneous
+                // issue/removal. A correct prediction releases speculation so
+                // a later unrelated misprediction cannot kill this work.
+                if (entries_d[i].valid) begin
+                    if (branch_mispredict_i) begin
+                        if (is_younger_than_branch(entries_d[i].uop.rob_tag,
+                                                  branch_result_tag_i))
+                            entries_d[i] = '0;
+                    end else begin
+                        entries_d[i].uop.under_unresolved_branch = 1'b0;
+                    end
                 end
             end
         end

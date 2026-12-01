@@ -89,6 +89,7 @@ module backend_lane
         // Outputs to bypass and ALU
         e_v_o   = e_v;
         e_uop_o = e_uop;
+        e_uop_o.under_unresolved_branch = next_u(e_u, clear_spec_i);
         e_a_o   = e_a_q;
         e_b_o   = e_b_q;
 
@@ -96,6 +97,7 @@ module backend_lane
         w_v_o       = w_v;
         w_u_o       = w_u;
         w_uop_o     = w_uop;
+        w_uop_o.under_unresolved_branch = next_u(w_u, clear_spec_i);
         w_val_o     = w_val;
         w_next_pc_o = w_next_pc;
         w_fire_o    = next_v(w_v, w_u, squash_i); // Block write-back if squashed speculative instruction

@@ -46,28 +46,28 @@ define run_lint
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help setup files lint lint-all test test-iq test-dispatch test-alu \
-        test-wakeup test-prf test-result-buffer test-completion-arbiter \
-        test-legacy test-backend-dispatch waves clean
+.PHONY: help setup files lint lint-all test test-iq test-dispatch test-alu test-branch test-execution test-result-buffer test-prf waves clean test-backend-dispatch test-wakeup test-mi test-csr test-alberto
 
 help:
-	@echo 'ECE 180DA/DW - backend RTL verification'
-	@echo 'make setup                    Fetch 4 official shared .sv files'
-	@echo 'make files                    List every .sv in this project'
-	@echo 'make test                     Run all five updated directed unit tests'
-	@echo 'make test-iq                  Test issue queue'
-	@echo 'make test-wakeup              Test wakeup/select'
-	@echo 'make test-prf                 Test integrated PRF/ready table'
-	@echo 'make test-result-buffer       Test result buffer'
-	@echo 'make test-completion-arbiter  Test completion arbiter'
-	@echo 'make test-dispatch            Test dispatch control (existing TB)'
-	@echo 'make test-alu                 Test ALU (existing TB)'
-	@echo 'make test-legacy              Run existing dispatch and ALU tests'
-	@echo 'make test-backend-dispatch    Test backend integration (requires updated top/TB)'
-	@echo 'make lint                     Lint issue queue and its testbench'
-	@echo 'make lint-all                 Lint full backend (requires updated top)'
-	@echo 'make waves                    Run IQ with tracing (requires TB dump calls)'
-	@echo 'make clean                    Remove build/'
+	@echo 'ECE 180DA/DW - full backend RTL starter'
+	@echo 'make setup           Fetch 4 official shared .sv files'
+	@echo 'make files           List every .sv in this project'
+	@echo 'make test            Run all unit and execution/dispatch integration tests'
+	@echo 'make test-iq         Run issue queue storage/reset test'
+	@echo 'make test-dispatch   Run dispatch prefix-acceptance test'
+	@echo 'make test-alu        Run three-ALU arithmetic and operand-mux tests'
+	@echo 'make test-branch     Run branch/jump conditions and targets tests'
+	@echo 'make test-execution  Run execution pipeline, forwarding and recovery tests'
+	@echo 'make test-result-buffer  Run completion backpressure/recovery tests'
+	@echo 'make test-prf        Run combined PRF/readiness and speculation tests'
+	@echo 'make test-mi         Run memory_issue holding register tests'
+	@echo 'make test-csr        Run csr_control read/write/ACTIVATE tests'
+	@echo 'make test-alberto    Run memory_issue, csr_control and execution pipeline tests'
+	@echo 'make lint            Lint the issue-queue milestone'
+	@echo 'make lint-all        Lint all RTL modules with backend_top'
+	@echo 'make waves           Produce issue queue VCD'
+	@echo 'make clean           Remove build/'
+	@echo 'Add V=1 to any target for full output (e.g. make test-csr V=1)'
 
 setup:
 	@COURSE_COMMON="$(COURSE_COMMON)" bash scripts/setup_common.sh > /dev/null
@@ -75,66 +75,57 @@ setup:
 files:
 	@find rtl tb common -name '*.sv' -type f | sort
 
-# -----------------------------------------------------------------------------
-# Lint
-# -----------------------------------------------------------------------------
 lint: setup
-	$(VERILATOR) --lint-only $(VFLAGS) --top-module tb_issue_queue \
-		$(PKG) rtl/issue_queue.sv tb/tb_issue_queue.sv
+	$(call run_lint,lint,tb_issue_queue,$(PKG) rtl/dispatch_control.sv rtl/issue_queue.sv tb/tb_issue_queue.sv)
 
 lint-all: setup
-	$(VERILATOR) --lint-only $(VFLAGS) --top-module backend_top \
-		$(COMMON) $(RTL_ALL)
-
-test: test-iq test-wakeup test-prf test-result-buffer test-completion-arbiter
-	@echo 'All five directed backend unit tests passed.'
+	$(call run_lint,lint_all,backend_top,$(COMMON) $(RTL_ALL))
 
 test-iq: setup
-	@mkdir -p $(OBJ_DIR)/iq/obj $(OBJ_DIR)/waves
-	$(VERILATOR) --binary $(VFLAGS) --trace --top-module tb_issue_queue \
-		--Mdir $(OBJ_DIR)/iq/obj \
-		$(PKG) rtl/issue_queue.sv tb/tb_issue_queue.sv
-	./$(OBJ_DIR)/iq/obj/Vtb_issue_queue
+	@mkdir -p build/iq/waves build/waves
+	$(call run_test,iq,tb_issue_queue,$(PKG) rtl/dispatch_control.sv rtl/issue_queue.sv tb/tb_issue_queue.sv)
 
-test-wakeup: setup
-	@mkdir -p $(OBJ_DIR)/wakeup/obj
-	$(VERILATOR) --binary $(VFLAGS) --top-module tb_wakeup_select \
-		--Mdir $(OBJ_DIR)/wakeup/obj \
-		$(PKG) rtl/wakeup_select.sv tb/tb_wakeup_select.sv
-	./$(OBJ_DIR)/wakeup/obj/Vtb_wakeup_select
+test-dispatch: setup
+	$(call run_test,dispatch,tb_dispatch_control,$(PKG) rtl/dispatch_control.sv tb/tb_dispatch_control.sv)
 
-test-prf: setup
-	@mkdir -p $(OBJ_DIR)/prf/obj
-	$(VERILATOR) --binary $(VFLAGS) --top-module tb_prf \
-		--Mdir $(OBJ_DIR)/prf/obj \
-		$(PKG) rtl/PRF_ready_table.sv tb/tb_prf.sv
-	./$(OBJ_DIR)/prf/obj/Vtb_prf
+test-alu: setup
+	$(call run_test,alu,tb_alu_unit,$(PKG) rtl/alu_unit.sv tb/tb_alu_unit.sv)
+
+test-branch: setup
+	$(call run_test,branch,tb_branch_unit,$(PKG) rtl/branch_unit.sv tb/tb_branch_unit.sv)
+
+test-execution: setup
+	$(call run_test,execution,tb_execution_pipeline,$(PKG) $(EXEC_RTL) tb/tb_execution_pipeline.sv)
 
 test-result-buffer: setup
-	@mkdir -p $(OBJ_DIR)/result_buffer/obj
-	$(VERILATOR) --binary $(VFLAGS) --top-module tb_result_buffer \
-		--Mdir $(OBJ_DIR)/result_buffer/obj \
-		$(PKG) $(BACKEND_PKG) rtl/result_buffer.sv tb/tb_result_buffer.sv
-	./$(OBJ_DIR)/result_buffer/obj/Vtb_result_buffer
+	$(call run_test,result_buffer,tb_result_buffer,$(PKG) rtl/result_buffer.sv tb/tb_result_buffer.sv)
 
-test-completion-arbiter: setup
-	@mkdir -p $(OBJ_DIR)/completion_arbiter/obj
-	$(VERILATOR) --binary $(VFLAGS) --top-module tb_completion_arbiter \
-		--Mdir $(OBJ_DIR)/completion_arbiter/obj \
-		$(PKG) $(BACKEND_PKG) rtl/completion_arbiter.sv tb/tb_completion_arbiter.sv
-	./$(OBJ_DIR)/completion_arbiter/obj/Vtb_completion_arbiter
+test-prf: setup
+	$(call run_test,prf,tb_prf_ready_table,$(PKG) rtl/PRF_ready_table.sv tb/tb_prf_ready_table.sv)
 
-# -----------------------------------------------------------------------------
-# Waveforms and cleanup
-# -----------------------------------------------------------------------------
-# The directed IQ testbench must contain $dumpfile/$dumpvars to produce a VCD.
-waves: test-iq
-	@mkdir -p $(OBJ_DIR)/waves
-	@rm -f $(OBJ_DIR)/waves/issue_queue.vcd
-	./$(OBJ_DIR)/iq/obj/Vtb_issue_queue +trace
-	@test -s $(OBJ_DIR)/waves/issue_queue.vcd || { \
-		echo 'No VCD generated. Add dumpfile/dumpvars to tb_issue_queue.sv.'; exit 1; }
-	@echo 'See $(OBJ_DIR)/waves/issue_queue.vcd'
+test-backend-dispatch: setup
+	$(call run_test,backend_dispatch,tb_backend_dispatch,$(COMMON) rtl/dispatch_control.sv rtl/issue_queue.sv rtl/csr_control.sv rtl/backend_top.sv tb/tb_backend_dispatch.sv)
+
+test-wakeup: setup
+	$(call run_test,wakeup,tb_wakeup_select,$(PKG) rtl/wakeup_select.sv tb/tb_wakeup_select.sv)
+
+test-mi: setup
+	$(call run_test,mi,tb_memory_issue,$(PKG) rtl/memory_issue.sv tb/tb_memory_issue.sv)
+
+test-csr: setup
+	$(call run_test,csr,tb_csr_control,$(PKG) common/accelerator_pkg.sv rtl/csr_control.sv tb/tb_csr_control.sv)
+
+# All tests covering Alberto's modules (lane + recovery are covered by test-execution)
+test-alberto: test-mi test-csr test-execution
+
+test: test-iq test-dispatch test-alu test-branch test-execution test-result-buffer test-prf test-wakeup test-backend-dispatch test-mi test-csr
+	@echo "== ALL TESTS PASSED =="
+
+waves: setup
+	@$(MAKE) --no-print-directory test-iq
+	@mkdir -p build/waves
+	./build/iq/obj/Vtb_issue_queue +trace
+	@echo 'See build/waves/issue_queue.vcd'
 
 clean:
-	rm -rf $(OBJ_DIR)
+	rm -rf build

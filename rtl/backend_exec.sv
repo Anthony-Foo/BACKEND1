@@ -351,8 +351,9 @@ module backend_exec
         end
     end
 
-    // Only allow a new pick when nothing is in the way, so memory_issue never drops an instruction
-    assign mem_ready_o = (!mi_busy && !mem_in_r && !mem_in_e);
+    // Only allow a new pick when nothing is in the way, so memory_issue never drops an instruction.
+    // Loads/stores also wait while a CSR write is pending, so new stores can't keep ACTIVATE waiting.
+    assign mem_ready_o = (!mi_busy && !csr_busy && !mem_in_r && !mem_in_e);
     assign csr_ready_o = (!csr_busy && !mem_in_r && !mem_in_e);
 
     // ---------- Completion ----------
@@ -374,8 +375,8 @@ module backend_exec
     end
 
     // Memory/CSR input takes either the CSR result or the LSU result.
-    // They never arrive in the same cycle: a CSR only issues at the ROB head
-    // (older loads are done) and the lane 4 check keeps younger loads behind it.
+    // If both arrive in the same cycle, the CSR goes first (its result only lasts
+    // one cycle) and the LSU holds its result until mem.result_ready is HIGH.
     logic mem_res_take;   // HIGH when an LSU result is accepted
     assign rb_valid[LANE_MEM]  = csr_res_v || mem_res_take;
     assign rb_result[LANE_MEM] = csr_res_v ? csr_res : mem.result;

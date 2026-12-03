@@ -72,7 +72,8 @@ help:
 	@echo 'make test-completion-arbiter  Run completion arbiter tests'
 	@echo 'make test-mi         Run memory_issue holding register tests'
 	@echo 'make test-csr        Run csr_control read/write/ACTIVATE tests'
-	@echo 'make test-alberto    Run memory_issue, csr_control and execution pipeline tests'
+	@echo 'make test-exec-directed  Run backend_exec directed tests, one feature at a time'
+	@echo 'make test-alberto    Run memory_issue, csr_control and both backend_exec tests'
 	@echo 'make lint            Lint the issue-queue milestone'
 	@echo 'make lint-exec       Lint backend_exec (execution half)'
 	@echo 'make lint-all        Lint all RTL modules with backend_top'
@@ -136,16 +137,19 @@ test-mi: setup
 test-csr: setup
 	$(call run_test,csr,tb_csr_control,$(PKG) common/accelerator_pkg.sv rtl/csr_control.sv tb/tb_csr_control.sv)
 
-# All tests covering Alberto's modules (lane + recovery are covered by test-execution)
-test-alberto: test-mi test-csr test-execution
+# All tests covering Alberto's modules
+test-alberto: test-mi test-csr test-backend-exec test-exec-directed
 
 # Keep the unfinished backend_top / backend-dispatch milestone opt-in. This
 # suite covers implemented RTL plus ALU/branch compatibility after RTL fixes.
-.PHONY: test-units test-backend-exec test-bypass
-test-units: test-dispatch test-iq test-wakeup test-prf test-prf-ready-table test-bypass test-result-buffer test-completion-arbiter test-mi test-csr test-alu test-branch test-execution test-backend-exec
+.PHONY: test-units test-backend-exec test-exec-directed test-bypass
+test-units: test-dispatch test-iq test-wakeup test-prf test-prf-ready-table test-bypass test-result-buffer test-completion-arbiter test-mi test-csr test-alu test-branch test-execution test-backend-exec test-exec-directed
 
 test-backend-exec: setup
 	$(call run_test,backend_exec,tb_backend_exec,$(COMMON) $(EXEC_TOP_RTL) tb/tb_backend_exec.sv)
+
+test-exec-directed: setup
+	$(call run_test,exec_directed,tb_backend_exec_directed,$(COMMON) $(EXEC_TOP_RTL) tb/tb_backend_exec_directed.sv)
 
 test-bypass: setup
 	$(call run_test,bypass,tb_bypass_network,$(PKG) rtl/bypass_network.sv tb/tb_bypass_network.sv)

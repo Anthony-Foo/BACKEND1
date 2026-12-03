@@ -195,7 +195,9 @@ module wakeup_select #(
     always_comb begin
         branch_writes = 1'b0;
 
-        branch_pick = oldest_ready(branch_eligible, entry_age);
+        // Unavailable branches must neither leave the IQ nor reserve ALU2's
+        // shared write port for a jump that cannot issue.
+        branch_pick = branch_ready_i ? oldest_ready(branch_eligible, entry_age) : -1;
 
         if (branch_pick >= 0) begin
         branch_writes = uop_i[branch_pick].has_destination && uop_i[branch_pick].pdst != '0;

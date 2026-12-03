@@ -126,6 +126,13 @@ module physical_regfile #(
                 read_data_o[r] = entries_q[read_addr_i[r]].spec_data;
             else
                 read_data_o[r] = entries_q[read_addr_i[r]].data;
+            // R may overlap its producer's W cycle. Capture accepted W data
+            // before the producer leaves the E-stage bypass next cycle.
+            // Acceptance excludes p0 and squashed writes; later ports win.
+            for (int w = 0; w < WRITE_PORTS; w++) begin
+                if (wb_accept_o[w] && wb_pdst_i[w] == read_addr_i[r])
+                    read_data_o[r] = wb_data_i[w];
+            end
         end
     end
 endmodule

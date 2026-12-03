@@ -50,7 +50,7 @@ define run_lint
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help setup files lint lint-exec lint-all test-iq test-dispatch test-alu test-branch test-execution test-result-buffer test-prf waves clean test-backend-dispatch test-wakeup test-mi test-csr test-alberto test-completion-arbiter test-prf-ready-table
+.PHONY: help setup files lint lint-exec lint-all test-iq test-dispatch test-alu test-branch test-execution test-result-buffer test-prf waves clean test-backend-dispatch test-wakeup test-mi test-csr test-alberto test-completion-arbiter test-prf-ready-table test-backend-top
 
 help:
 	@echo 'ECE 180DA/DW - full backend RTL starter'
@@ -136,6 +136,9 @@ test-mi: setup
 
 test-csr: setup
 	$(call run_test,csr,tb_csr_control,$(PKG) common/accelerator_pkg.sv rtl/csr_control.sv tb/tb_csr_control.sv)
+
+test-backend-top: setup
+	$(call run_test,backend_top,tb_backend_top,$(COMMON) $(RTL_ALL) tb/tb_backend_top.sv)
 
 # All tests covering Alberto's modules
 test-alberto: test-mi test-csr test-backend-exec test-exec-directed

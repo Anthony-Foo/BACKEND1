@@ -65,24 +65,28 @@ module backend_lane
             w_v <= 1'b0;
             w_u <= 1'b0;
         end else begin
-            // S->R register
+            // S -> R register
             r_v   <= next_v(pick_v_i, pick_u_i, squash_i);
             r_u   <= next_u(pick_u_i, clear_spec_i);
             r_uop <= pick_uop_i;
+            r_uop.under_unresolved_branch <= next_u(pick_u_i, clear_spec_i);
 
-            // R->E register
+            // R -> E register
             e_v   <= next_v(r_v, r_u, squash_i);
             e_u   <= next_u(r_u, clear_spec_i);
             e_uop <= r_uop;
+            e_uop.under_unresolved_branch <= next_u(r_u, clear_spec_i);
             e_a_q <= rs1_data_i;
             e_b_q <= rs2_data_i;
 
-            // E->W register
-            w_v       <= next_v(e_v, e_u, squash_i);
-            w_u       <= next_u(e_u, clear_spec_i);
-            w_uop     <= e_uop;
-            w_val     <= exec_value_i;
+            // E -> W register
+            w_v   <= next_v(e_v, e_u, squash_i);
+            w_u   <= next_u(e_u, clear_spec_i);
+            w_uop <= e_uop;
+            w_uop.under_unresolved_branch <= next_u(e_u, clear_spec_i);
+            w_val <= exec_value_i;
             w_next_pc <= exec_next_pc_i;
+
         end
     end
 
@@ -102,7 +106,6 @@ module backend_lane
         // Outputs to bypass and ALU
         e_v_o   = e_v;
         e_uop_o = e_uop;
-        e_uop_o.under_unresolved_branch = next_u(e_u, clear_spec_i);
         e_a_o   = e_a_q;
         e_b_o   = e_b_q;
 
@@ -110,9 +113,8 @@ module backend_lane
         w_v_o       = w_v;
         w_u_o       = w_u;
         w_uop_o     = w_uop;
-        w_uop_o.under_unresolved_branch = next_u(w_u, clear_spec_i);
         w_val_o     = w_val;
         w_next_pc_o = w_next_pc;
-        w_fire_o    = next_v(w_v, w_u, squash_i); // Block write-back if squashed speculative instruction
+        w_fire_o    = rst_ni && next_v(w_v, w_u, squash_i); // Block write-back if squashed speculative instruction
     end
 endmodule

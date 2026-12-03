@@ -171,7 +171,7 @@ module backend_exec
     // ---------- Branch recovery ----------
     // Instantiate recovery control, fed by the branch lane at W
     recovery_control u_recovery (
-        .w_v_br_i               (x_w_v[LANE_BR]),        // Raw valid, before the W gate
+        .w_v_br_i               (rst_ni && x_w_v[LANE_BR]),        // Raw valid, before the W gate
         .w_uop_i                (x_w_uop[LANE_BR]),
         .w_next_pc_i            (x_w_next_pc[LANE_BR]),
         .branch_resolve_valid_o (branch_resolve_valid_o),

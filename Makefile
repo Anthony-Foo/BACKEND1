@@ -57,6 +57,8 @@ help:
 	@echo 'make test-dispatch   Run dispatch prefix-acceptance test'
 	@echo 'make test-alu        Run three-ALU arithmetic and operand-mux tests'
 	@echo 'make test-branch     Run branch/jump conditions and targets tests'
+	@echo 'make demo-alu        Show 16 ALU examples; save CSV and VCD evidence'
+	@echo 'make demo-branch     Show 14 branch examples; save CSV and VCD evidence'
 	@echo 'make test-execution  Run execution pipeline, forwarding and recovery tests'
 	@echo 'make test-result-buffer  Run ROB-indexed result buffer tests'
 	@echo 'make test-prf        Run combined PRF/readiness and speculation tests'
@@ -138,3 +140,12 @@ waves: setup
 
 clean:
 	rm -rf build
+
+# Individual execution-unit demonstrations; use the current RTL interfaces.
+.PHONY: demo-alu demo-branch
+
+demo-alu: setup
+	$(call run_test,demo_alu,tb_alu_demo,$(PKG) rtl/alu_unit.sv tb/tb_alu_demo.sv)
+
+demo-branch: setup
+	$(call run_test,demo_branch,tb_branch_demo,$(PKG) rtl/branch_unit.sv tb/tb_branch_demo.sv)

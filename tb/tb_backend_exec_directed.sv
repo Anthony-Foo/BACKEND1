@@ -502,6 +502,22 @@ module tb_backend_exec_directed;
                 else $fatal(1, "Tag %0d completed %0d times", i, done_count[i]);
         $display("PASS: every instruction completed at most once");
 
+        // ---------- Test 14: dependent op two cycles behind (PRF write-through) ----------
+        // Reuse tags 2 and 3 (both already completed). tag 2: p30 = 0 + 100.
+        // tag 3 is picked two cycles later, while tag 2 is in E: p31 = p30 + 1.
+        // tag 3 reads the PRF in R the same cycle tag 2 writes it in W, and by
+        // its E tag 2 has left W, so it needs the PRF write-through, not the bypass.
+        done_count[2] = 0;
+        done_count[3] = 0;
+        set_pick(LANE_ALU0, mk_alu(4'd2, 6'd30, 6'd0, 1'b0, 32'd100), 1'b0);
+        tick();
+        tick();
+        set_pick(LANE_ALU1, mk_alu(4'd3, 6'd31, 6'd30, 1'b1, 32'd1), 1'b0);
+        tick();
+        wait_done(4'd2, 1'b1, 32'd100, "Write-through producer");
+        wait_done(4'd3, 1'b1, 32'd101, "Write-through consumer");
+        $display("PASS: dependent op two cycles behind reads the PRF write-through (p31 = 101)");
+
         $display("ALL PASS: backend_exec directed tests");
         $finish;
     end

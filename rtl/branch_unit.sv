@@ -1,28 +1,45 @@
-// Branch execution scaffold; must eventually produce a tagged completion
-// AND independent resolution sideband, with coordinated flush semantics.
-module branch_unit (
-    input  logic clk_i,
-    input  logic rst_ni,
-    input  logic issue_valid_i,
-    output logic issue_ready_o,
-    input  rv32_ooo_pkg::renamed_uop_t issue_uop_i,
-    input  logic [rv32_ooo_pkg::XLEN-1:0] rs1_value_i,
-    input  logic [rv32_ooo_pkg::XLEN-1:0] rs2_value_i,
-    output logic branch_resolve_valid_o,
-    output logic branch_mispredict_o,
-    output rv32_ooo_pkg::rob_tag_t branch_result_tag_o,
-    output logic [rv32_ooo_pkg::XLEN-1:0] branch_result_pc_o,
-    output logic result_valid_o,
-    input  logic result_ready_i,
-    output rv32_ooo_pkg::execution_result_t result_o
+// Combinational branch/jump execute stage; no additional pipeline register.
+// Carry next_pc_o and link_o through backend_lane's E/W register. Only
+// recovery_control may broadcast resolution, using that registered W result.
+module branch_unit
+  import rv32_ooo_pkg::*;
+(
+    input  decoded_uop_t    uop_i,
+    input  logic [XLEN-1:0] rs1_i,
+    input  logic [XLEN-1:0] rs2_i,
+    output logic           taken_o,
+    output logic [XLEN-1:0] next_pc_o,
+    output logic           mispredict_o,
+    output logic [XLEN-1:0] link_o
 );
-    // TODO: implement compare, target calculation, independent resolve,
-    // completion buffering, JAL/JALR link writeback, and mispredict squash.
-    assign issue_ready_o         = 1'b0;
-    assign branch_resolve_valid_o = 1'b0;
-    assign branch_mispredict_o    = 1'b0;
-    assign branch_result_tag_o    = '0;
-    assign branch_result_pc_o     = '0;
-    assign result_valid_o         = 1'b0;
-    assign result_o               = '0;
+    logic valid_op;
+
+    always_comb begin
+        valid_op = 1'b1;
+        case (uop_i.branch_op)
+            BR_BEQ:  taken_o = (rs1_i == rs2_i);
+            BR_BNE:  taken_o = (rs1_i != rs2_i);
+            BR_BLT:  taken_o = ($signed(rs1_i) < $signed(rs2_i));
+            BR_BGE:  taken_o = ($signed(rs1_i) >= $signed(rs2_i));
+            BR_BLTU: taken_o = (rs1_i < rs2_i);
+            BR_BGEU: taken_o = (rs1_i >= rs2_i);
+            BR_JAL, BR_JALR: taken_o = 1'b1;
+            default: begin
+                taken_o = 1'b0;
+                valid_op = 1'b0;
+            end
+        endcase
+
+        link_o = uop_i.pc + XLEN'(4);
+        next_pc_o = link_o;
+        if (taken_o) begin
+            if (uop_i.branch_op == BR_JALR)
+                next_pc_o = (rs1_i + uop_i.immediate) & ~XLEN'(1);
+            else
+                next_pc_o = uop_i.pc + uop_i.immediate;
+        end
+        // Diagnostic E-stage comparison only; this is not a resolve pulse.
+        // BR_NONE/reserved encodings have deterministic, inert outputs.
+        mispredict_o = valid_op && (next_pc_o != uop_i.predicted_next_pc);
+    end
 endmodule

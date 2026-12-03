@@ -122,7 +122,20 @@ module backend_top (
     csr_control csr (
         .clk_i(fb.clk_i),
         .rst_ni(fb.rst_ni),
-        .accel(accel)
+        .req_valid_i(1'b0),
+        .req_uop_i('0),
+        .rs1_value_i('0),
+        .lsu_busy_i(mem.busy),
+        .retire_valid_i(fb.retire_valid),
+        .retire_tag_i(fb.retire_tag),
+        .result_valid_o(),
+        .result_o(),
+        .csr_busy_o(),
+        .activate_o(accel.activate),
+        .memory_location_o(accel.memory_location),
+        .length_o(accel.length),
+        .done_i(accel.done),
+        .error_i(accel.error)
     );
 
 endmodule

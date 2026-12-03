@@ -12,28 +12,44 @@ module tb_issue_queue;
     lane_count_t dispatch_count_i;
     renamed_bundle_t dispatch_bundle_i;
     logic branch_resolve_valid_i;
+    logic branch_mispredict_i;
+    rob_tag_t branch_result_tag_i;
     lane_count_t dispatch_accept_count_o;
     logic [IQ_DEPTH-1:0] issue_grant_i;
     logic [PHYS_REG_COUNT-1:0] phys_ready_i;
     logic completion_valid_0_i, completion_valid_1_i;
     execution_result_t completion_0_i, completion_1_i;
     logic [$clog2(IQ_DEPTH+1)-1:0] occupancy_o;
+    logic [$clog2(IQ_DEPTH+1)-1:0] free_slots;
+
+    dispatch_control #(.IQ_DEPTH(IQ_DEPTH)) dispatch (
+        .dispatch_count_i(dispatch_count_i), .free_slots_i(free_slots),
+        .branch_resolve_valid_i(branch_resolve_valid_i),
+        .dispatch_accept_count_o(dispatch_accept_count_o));
 
     issue_queue #(.IQ_DEPTH(IQ_DEPTH)) dut (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
-        .dispatch_count_i(dispatch_count_i),
+        .dispatch_accept_count_i(dispatch_accept_count_o),
         .dispatch_bundle_i(dispatch_bundle_i),
         .branch_resolve_valid_i(branch_resolve_valid_i),
-        .dispatch_accept_count_o(dispatch_accept_count_o),
+        .branch_mispredict_i(branch_mispredict_i),
+        .branch_result_tag_i(branch_result_tag_i),
         .issue_grant_i(issue_grant_i),
         .phys_ready_i(phys_ready_i),
         .completion_valid_0_i(completion_valid_0_i),
         .completion_0_i(completion_0_i),
         .completion_valid_1_i(completion_valid_1_i),
         .completion_1_i(completion_1_i),
-        .occupancy_o(occupancy_o)
+        .free_slots_o(free_slots)
     );
+
+    // Registered occupancy excludes same-cycle issue credits in free_slots.
+    always_comb begin
+        occupancy_o = '0;
+        for (int i = 0; i < IQ_DEPTH; i++)
+            occupancy_o += $clog2(IQ_DEPTH+1)'(dut.entries_q[i].valid);
+    end
 
     // Construct a renamed uop with only the fields this unit needs.
     function automatic renamed_uop_t mk_uop(
@@ -63,6 +79,8 @@ module tb_issue_queue;
         dispatch_count_i = '0;
         dispatch_bundle_i = '0;
         branch_resolve_valid_i = 1'b0;
+        branch_mispredict_i = 1'b0;
+        branch_result_tag_i = '0;
         issue_grant_i = '0;
         phys_ready_i = '0;
         completion_valid_0_i = 1'b0;
@@ -142,7 +160,7 @@ module tb_issue_queue;
         completion_0_i = '0;
         completion_1_i = '0;
 
-        $dumpfile("tb_issue_queue.vcd");
+        $dumpfile("build/waves/issue_queue.vcd");
         $dumpvars(0, tb_issue_queue);
 
         // TEST 1: Two-lane insertion; ready table; unused source.
@@ -271,7 +289,39 @@ module tb_issue_queue;
         check_entry(0, 4'd8, 1'b1, 1'b1);
         $display("PASS: P0 readiness");
 
-        $display("ALL PASS: issue_queue Step 4 tests");
+        // Recovery across generation/index wrap: preserve older and resolving
+        // instructions, flush younger ones, and block new dispatch that cycle.
+        reset_queue();
+        dispatch_bundle_i.lane0 = mk_uop(14, 0, 0, 0, 0, 0, 0);
+        dispatch_bundle_i.lane0.rob_tag = rob_tag_t'(6'd62);
+        dispatch_bundle_i.lane1 = mk_uop(15, 0, 0, 0, 0, 0, 0);
+        dispatch_bundle_i.lane1.rob_tag = rob_tag_t'(6'd63);
+        cycle(2, '0, 0, 2, 2);
+        dispatch_bundle_i.lane0.rob_tag = rob_tag_t'(6'd0);
+        dispatch_bundle_i.lane1.rob_tag = rob_tag_t'(6'd1);
+        dispatch_bundle_i.lane0.under_unresolved_branch = 1;
+        dispatch_bundle_i.lane1.under_unresolved_branch = 1;
+        cycle(2, '0, 0, 2, 4);
+        branch_mispredict_i = 1;
+        branch_result_tag_i = rob_tag_t'(6'd63);
+        cycle(2, '0, 1, 0, 2);
+        check_entry(0, 14, 1, 1);
+        check_entry(1, 15, 1, 1);
+        assert(!dut.entries_q[2].valid && !dut.entries_q[3].valid)
+            else $fatal(1, "younger IQ entries survived squash");
+
+        // Correct prediction clears speculation while entries wait in the IQ.
+        reset_queue();
+        dispatch_bundle_i.lane0 = mk_uop(2, 1, 6'd30, 0, 0, 1, 6'd31);
+        dispatch_bundle_i.lane0.under_unresolved_branch = 1;
+        cycle(1, '0, 0, 1, 1);
+        branch_result_tag_i = rob_tag_t'(6'd1);
+        cycle(0, '0, 1, 0, 1);
+        assert(!dut.entries_q[0].uop.under_unresolved_branch)
+            else $fatal(1, "IQ did not clear speculation on correct resolution");
+        check_entry(0, 2, 0, 1);
+        $display("PASS: selective IQ squash, generation wrap and speculation clear");
+        $display("ALL PASS: issue_queue tests");
         $finish;
     end
 endmodule

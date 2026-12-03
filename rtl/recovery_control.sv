@@ -2,7 +2,8 @@
 module recovery_control
   import rv32_ooo_pkg::*;
 (
-    // From the branch lane E->W register (already through the W gate)
+    // From the branch lane's RAW E->W valid, not w_fire_o. Feeding the
+    // squash-gated valid back here would create a combinational loop.
     input  logic            w_v_br_i,
     input  renamed_uop_t    w_uop_i,
     input  logic [XLEN-1:0] w_next_pc_i,

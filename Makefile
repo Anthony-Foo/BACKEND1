@@ -6,6 +6,7 @@ PKG := common/rv32_ooo_pkg.sv
 BACKEND_PKG := rtl/backend_pkg.sv
 RTL_ALL := rtl/backend_pkg.sv $(filter-out rtl/backend_pkg.sv,$(sort $(wildcard rtl/*.sv)))
 EXEC_RTL := rtl/backend_pkg.sv rtl/backend_lane.sv rtl/alu_unit.sv rtl/branch_unit.sv rtl/recovery_control.sv rtl/PRF_ready_table.sv rtl/bypass_network.sv rtl/result_buffer.sv
+EXEC_TOP_RTL := $(EXEC_RTL) rtl/completion_arbiter.sv rtl/memory_issue.sv rtl/csr_control.sv rtl/backend_exec.sv
 VFLAGS := --sv --timing --assert -Wall -Wno-fatal -j 2
 
 # ----------------------------------------------------------------------------
@@ -15,6 +16,8 @@ VFLAGS := --sv --timing --assert -Wall -Wno-fatal -j 2
 # Full logs are always saved: build/<name>/build.log and build/<name>/sim.log
 # ----------------------------------------------------------------------------
 V ?= 0
+# Reproduce randomized stimulus, e.g. SIM_ARGS='+verilator+seed+180'.
+SIM_ARGS ?=
 
 # Warnings hidden in clean mode (known harmless): course files, testbench style
 QUIET_WARN := TIMESCALEMOD|UNUSEDPARAM|PROCASSINIT|BLKSEQ|: common/|UNUSEDSIGNAL: tb/
@@ -24,12 +27,12 @@ QUIET_WARN := TIMESCALEMOD|UNUSEDPARAM|PROCASSINIT|BLKSEQ|: common/|UNUSEDSIGNAL
 define run_test
 	@mkdir -p build/$(1)
 	@if [ "$(V)" = "1" ]; then \
-		$(VERILATOR) --binary $(VFLAGS) --trace --top-module $(2) --Mdir build/$(1)/obj $(3) && ./build/$(1)/obj/V$(2); exit $$?; fi; \
+		$(VERILATOR) --binary $(VFLAGS) --trace --top-module $(2) --Mdir build/$(1)/obj $(3) && ./build/$(1)/obj/V$(2) $(SIM_ARGS); exit $$?; fi; \
 	echo "== $(2) =="; \
 	if ! $(VERILATOR) --binary $(VFLAGS) --trace --top-module $(2) --Mdir build/$(1)/obj $(3) > build/$(1)/build.log 2>&1; then \
 		cat build/$(1)/build.log; echo "BUILD FAILED: $(2)"; exit 1; fi; \
 	grep -E '^%Warning' build/$(1)/build.log | grep -v -E '$(QUIET_WARN)' | sed 's/^/  /'; \
-	if ./build/$(1)/obj/V$(2) > build/$(1)/sim.log 2>&1 && ! grep -qE '%(Fatal|Error)' build/$(1)/sim.log; then \
+	if ./build/$(1)/obj/V$(2) $(SIM_ARGS) > build/$(1)/sim.log 2>&1 && ! grep -qE '%(Fatal|Error)' build/$(1)/sim.log; then \
 		grep -v -E '^- ' build/$(1)/sim.log; \
 	else cat build/$(1)/sim.log; echo "TEST FAILED: $(2) (full log: build/$(1)/sim.log)"; exit 1; fi
 endef
@@ -51,6 +54,9 @@ endef
 
 help:
 	@echo 'ECE 180DA/DW - full backend RTL starter'
+	@echo 'make test-units      Run all implemented-module regressions (excludes unfinished backend_top)'
+	@echo 'make test-backend-exec  Run execution-half integration and completion scoreboard'
+	@echo 'make test-bypass     Run all bypass port/tag/priority checks'
 	@echo 'make setup           Fetch 4 official shared .sv files'
 	@echo 'make files           List every .sv in this project'
 	@echo 'make test-iq         Run issue queue storage/reset test'
@@ -73,6 +79,7 @@ help:
 	@echo 'make waves           Produce issue queue VCD'
 	@echo 'make clean           Remove build/'
 	@echo 'Add V=1 to any target for full output (e.g. make test-csr V=1)'
+	@echo "Use SIM_ARGS='+verilator+seed+180' to select a reproducible random seed"
 
 setup:
 	@COURSE_COMMON="$(COURSE_COMMON)" bash scripts/setup_common.sh > /dev/null
@@ -84,7 +91,7 @@ lint: setup
 	$(call run_lint,lint,tb_issue_queue,$(PKG) rtl/dispatch_control.sv rtl/issue_queue.sv tb/tb_issue_queue.sv)
 
 lint-exec: setup
-	$(call run_lint,lint_exec,backend_exec,$(COMMON) $(RTL_ALL))
+	$(call run_lint,lint_exec,backend_exec,$(COMMON) $(EXEC_TOP_RTL))
 
 lint-all: setup
 	$(call run_lint,lint_all,backend_top,$(COMMON) $(RTL_ALL))
@@ -131,6 +138,17 @@ test-csr: setup
 
 # All tests covering Alberto's modules (lane + recovery are covered by test-execution)
 test-alberto: test-mi test-csr test-execution
+
+# Keep the unfinished backend_top / backend-dispatch milestone opt-in. This
+# suite covers implemented RTL plus ALU/branch compatibility after RTL fixes.
+.PHONY: test-units test-backend-exec test-bypass
+test-units: test-dispatch test-iq test-wakeup test-prf test-prf-ready-table test-bypass test-result-buffer test-completion-arbiter test-mi test-csr test-alu test-branch test-execution test-backend-exec
+
+test-backend-exec: setup
+	$(call run_test,backend_exec,tb_backend_exec,$(COMMON) $(EXEC_TOP_RTL) tb/tb_backend_exec.sv)
+
+test-bypass: setup
+	$(call run_test,bypass,tb_bypass_network,$(PKG) rtl/bypass_network.sv tb/tb_bypass_network.sv)
 
 waves: setup
 	@$(MAKE) --no-print-directory test-iq

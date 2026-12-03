@@ -1,327 +1,126 @@
 `timescale 1ns/1ps
-
 module tb_issue_queue;
     import rv32_ooo_pkg::*;
-
-    localparam int IQ_DEPTH = 8;
-
-    logic clk_i = 1'b0;
-    always #5 clk_i = ~clk_i;
-
-    logic rst_ni;
-    lane_count_t dispatch_count_i;
-    renamed_bundle_t dispatch_bundle_i;
-    logic branch_resolve_valid_i;
-    logic branch_mispredict_i;
-    rob_tag_t branch_result_tag_i;
-    lane_count_t dispatch_accept_count_o;
-    logic [IQ_DEPTH-1:0] issue_grant_i;
-    logic [PHYS_REG_COUNT-1:0] phys_ready_i;
-    logic completion_valid_0_i, completion_valid_1_i;
-    execution_result_t completion_0_i, completion_1_i;
-    logic [$clog2(IQ_DEPTH+1)-1:0] occupancy_o;
-    logic [$clog2(IQ_DEPTH+1)-1:0] free_slots;
-
-    dispatch_control #(.IQ_DEPTH(IQ_DEPTH)) dispatch (
-        .dispatch_count_i(dispatch_count_i), .free_slots_i(free_slots),
-        .branch_resolve_valid_i(branch_resolve_valid_i),
-        .dispatch_accept_count_o(dispatch_accept_count_o));
-
-    issue_queue #(.IQ_DEPTH(IQ_DEPTH)) dut (
-        .clk_i(clk_i),
-        .rst_ni(rst_ni),
-        .dispatch_accept_count_i(dispatch_accept_count_o),
-        .dispatch_bundle_i(dispatch_bundle_i),
-        .branch_resolve_valid_i(branch_resolve_valid_i),
-        .branch_mispredict_i(branch_mispredict_i),
-        .branch_result_tag_i(branch_result_tag_i),
-        .issue_grant_i(issue_grant_i),
-        .phys_ready_i(phys_ready_i),
-        .completion_valid_0_i(completion_valid_0_i),
-        .completion_0_i(completion_0_i),
-        .completion_valid_1_i(completion_valid_1_i),
-        .completion_1_i(completion_1_i),
-        .free_slots_o(free_slots)
-    );
-
-    // Registered occupancy excludes same-cycle issue credits in free_slots.
-    always_comb begin
-        occupancy_o = '0;
-        for (int i = 0; i < IQ_DEPTH; i++)
-            occupancy_o += $clog2(IQ_DEPTH+1)'(dut.entries_q[i].valid);
-    end
-
-    // Construct a renamed uop with only the fields this unit needs.
-    function automatic renamed_uop_t mk_uop(
-        input logic [3:0] tag,
-        input logic uses1,
-        input phys_reg_t src1,
-        input logic uses2,
-        input phys_reg_t src2,
-        input logic has_dest,
-        input phys_reg_t dest
-    );
+    localparam int N = 16;
+    bit clk = 0, rst_n = 0;
+    always #5 clk = ~clk;
+    renamed_bundle_t bundle;
+    lane_count_t offered, accepted;
+    logic resolve, mispredict;
+    rob_tag_t branch_tag;
+    logic [N-1:0] grant, wake1, wake2, valid, ready1, ready2;
+    logic [PHYS_REG_COUNT-1:0] dispatch_ready;
+    logic [$clog2(N+1)-1:0] free_slots;
+    renamed_uop_t uops[N];
+    typedef struct packed { bit valid; renamed_uop_t uop; bit r1; bit r2; } item_t;
+    item_t expected[N];
+    int checks = 0;
+    dispatch_control #(.IQ_DEPTH(N)) dispatch(.dispatch_count_i(offered),
+        .free_slots_i(free_slots), .branch_resolve_valid_i(resolve), .dispatch_accept_count_o(accepted));
+    issue_queue #(.IQ_DEPTH(N)) dut(.clk_i(clk), .rst_ni(rst_n),
+        .dispatch_bundle_i(bundle), .dispatch_accept_count_i(accepted),
+        .branch_resolve_valid_i(resolve), .branch_mispredict_i(mispredict),
+        .branch_result_tag_i(branch_tag), .issue_grant_i(grant), .dispatch_ready_i(dispatch_ready),
+        .wakeup_src1_i(wake1), .wakeup_src2_i(wake2), .free_slots_o(free_slots),
+        .entry_valid_o(valid), .entry_src1_ready_o(ready1), .entry_src2_ready_o(ready2), .entry_uop_o(uops));
+    function automatic renamed_uop_t make_uop(input int tag);
         renamed_uop_t u;
-        u = '0;
-        u.rob_tag.index = tag;
-        u.decoded.uses_rs1 = uses1;
-        u.decoded.uses_rs2 = uses2;
-        u.psrc1 = src1;
-        u.psrc2 = src2;
-        u.has_destination = has_dest;
-        u.pdst = dest;
+        u = '0; u.rob_tag = rob_tag_t'(ROB_TAG_W'(tag));
+        u.decoded.uop_class = UOP_ALU; u.decoded.pc = 32'(tag*4);
+        u.decoded.uses_rs1 = 1; u.decoded.uses_rs2 = 1;
+        u.psrc1 = 6'd7; u.psrc2 = 6'd8;
+        u.pdst = phys_reg_t'(tag+16); u.has_destination = 1;
+        u.under_unresolved_branch = 1'(tag%2);
         return u;
     endfunction
-
-    task automatic reset_queue;
-        @(negedge clk_i);
-        rst_ni = 1'b0;
-        dispatch_count_i = '0;
-        dispatch_bundle_i = '0;
-        branch_resolve_valid_i = 1'b0;
-        branch_mispredict_i = 1'b0;
-        branch_result_tag_i = '0;
-        issue_grant_i = '0;
-        phys_ready_i = '0;
-        completion_valid_0_i = 1'b0;
-        completion_valid_1_i = 1'b0;
-        completion_0_i = '0;
-        completion_1_i = '0;
-
-        @(posedge clk_i);
+    task automatic step;
+        int vacancies, inserted;
+        vacancies = 0;
+        for (int s = 0; s < N; s++) if (!expected[s].valid || grant[s]) vacancies++;
         #1;
-        if (occupancy_o !== 0)
-            $fatal(1, "Reset failed: occupancy=%0d", occupancy_o);
-        @(negedge clk_i);
-        rst_ni = 1'b1;
+        assert(int'(free_slots) == vacancies) else $fatal(1, "IQ same-cycle credits check=%0d", checks);
+        // Scoreboard follows transactions: remove issued entries, wake remaining
+        // entries, then insert the accepted prefix into the lowest vacant slots.
+        foreach(expected[s]) begin
+            if (grant[s]) expected[s] = '0;
+            else if (expected[s].valid) begin
+                expected[s].r1 |= wake1[s]; expected[s].r2 |= wake2[s];
+            end
+        end
+        inserted = 0;
+        foreach(expected[s]) if (!expected[s].valid && inserted < int'(accepted)) begin
+            renamed_uop_t u;
+            u = (inserted == 0) ? bundle.lane0 : bundle.lane1;
+            expected[s] = '{valid:1, uop:u,
+                r1:(!u.decoded.uses_rs1 || u.psrc1 == 0 || dispatch_ready[u.psrc1]),
+                r2:(!u.decoded.uses_rs2 || u.psrc2 == 0 || dispatch_ready[u.psrc2])};
+            inserted++;
+        end
+        foreach(expected[s]) begin
+            if (resolve && mispredict && expected[s].uop.under_unresolved_branch) expected[s] = '0;
+            else if (resolve) expected[s].uop.under_unresolved_branch = 0;
+            if (!rst_n) expected[s] = '0;
+        end
+        @(posedge clk); #1;
+        foreach(expected[s]) begin
+            assert(valid[s] == expected[s].valid) else $fatal(1, "IQ valid slot=%0d check=%0d", s, checks);
+            if (expected[s].valid)
+                assert(uops[s] === expected[s].uop && ready1[s] == expected[s].r1 && ready2[s] == expected[s].r2)
+                    else $fatal(1, "IQ contents/readiness slot=%0d check=%0d", s, checks);
+        end
+        checks++;
+        @(negedge clk);
+        offered = 0; grant = 0; wake1 = 0; wake2 = 0; resolve = 0; mispredict = 0;
     endtask
-
-    // Drive controls on a falling edge, check combinational acceptance,
-    // then check registered occupancy after the rising edge.
-    // Set dispatch_bundle_i, phys_ready_i, and completions BEFORE calling.
-    task automatic cycle(
-        input lane_count_t offered,
-        input logic [IQ_DEPTH-1:0] grants,
-        input logic resolve,
-        input lane_count_t expected_accept,
-        input int expected_occupancy
-    );
-        @(negedge clk_i);
-        dispatch_count_i = offered;
-        issue_grant_i = grants;
-        branch_resolve_valid_i = resolve;
-        #1;
-
-        if (dispatch_accept_count_o !== expected_accept)
-            $fatal(1, "Acceptance mismatch: got %0d expected %0d",
-                   dispatch_accept_count_o, expected_accept);
-
-        @(posedge clk_i);
-        #1;
-        if (occupancy_o !== expected_occupancy)
-            $fatal(1, "Occupancy mismatch: got %0d expected %0d",
-                   occupancy_o, expected_occupancy);
-
-        // Do not accidentally repeat a transfer at the next edge.
-        dispatch_count_i = '0;
-        issue_grant_i = '0;
-        branch_resolve_valid_i = 1'b0;
-        completion_valid_0_i = 1'b0;
-        completion_valid_1_i = 1'b0;
-    endtask
-
-    task automatic check_entry(
-        input int slot,
-        input logic [3:0] expected_tag,
-        input logic expected_src1_ready,
-        input logic expected_src2_ready
-    );
-        if (!dut.entries_q[slot].valid)
-            $fatal(1, "Entry %0d is unexpectedly invalid", slot);
-        if (dut.entries_q[slot].uop.rob_tag.index !== expected_tag)
-            $fatal(1, "Entry %0d has wrong ROB tag", slot);
-        if (dut.entries_q[slot].src1_ready !== expected_src1_ready ||
-            dut.entries_q[slot].src2_ready !== expected_src2_ready)
-            $fatal(1, "Entry %0d readiness: got %b%b, expected %b%b",
-                   slot, dut.entries_q[slot].src1_ready,
-                   dut.entries_q[slot].src2_ready,
-                   expected_src1_ready, expected_src2_ready);
-    endtask
-
     initial begin
-        rst_ni = 1'b1;
-        dispatch_count_i = '0;
-        dispatch_bundle_i = '0;
-        branch_resolve_valid_i = 1'b0;
-        issue_grant_i = '0;
-        phys_ready_i = '0;
-        completion_valid_0_i = 1'b0;
-        completion_valid_1_i = 1'b0;
-        completion_0_i = '0;
-        completion_1_i = '0;
-
-        $dumpfile("build/waves/issue_queue.vcd");
-        $dumpvars(0, tb_issue_queue);
-
-        // TEST 1: Two-lane insertion; ready table; unused source.
-        reset_queue();
-        phys_ready_i[1] = 1'b1;
-        phys_ready_i[2] = 1'b1;
-        phys_ready_i[3] = 1'b1;
-        dispatch_bundle_i.lane0 = mk_uop(4'd1, 1'b1, 6'd1,
-                                           1'b1, 6'd2, 1'b1, 6'd10);
-        dispatch_bundle_i.lane1 = mk_uop(4'd2, 1'b1, 6'd3,
-                                           1'b0, 6'd0, 1'b1, 6'd11);
-        cycle(2'd2, '0, 1'b0, 2'd2, 2);
-        check_entry(0, 4'd1, 1'b1, 1'b1);
-        check_entry(1, 4'd2, 1'b1, 1'b1);
-        $display("PASS: dispatch and initial readiness");
-
-        // TEST 2: Do not wake on non-writeback or wrong tag;
-        // then wake source 1 using completion channel 0.
-        reset_queue();
-        phys_ready_i[3] = 1'b1;
-        dispatch_bundle_i.lane0 = mk_uop(4'd3, 1'b1, 6'd10,
-                                           1'b1, 6'd3, 1'b1, 6'd12);
-        cycle(2'd1, '0, 1'b0, 2'd1, 1);
-        check_entry(0, 4'd3, 1'b0, 1'b1);
-
-        completion_valid_0_i = 1'b1;
-        completion_0_i.writeback_valid = 1'b0;
-        completion_0_i.writeback_pdst = 6'd10;
-        cycle(2'd0, '0, 1'b0, 2'd0, 1);
-        check_entry(0, 4'd3, 1'b0, 1'b1);
-
-        completion_valid_1_i = 1'b1;
-        completion_1_i.writeback_valid = 1'b1;
-        completion_1_i.writeback_pdst = 6'd9;
-        cycle(2'd0, '0, 1'b0, 2'd0, 1);
-        check_entry(0, 4'd3, 1'b0, 1'b1);
-
-        completion_valid_0_i = 1'b1;
-        completion_0_i.writeback_valid = 1'b1;
-        completion_0_i.writeback_pdst = 6'd10;
-        cycle(2'd0, '0, 1'b0, 2'd0, 1);
-        check_entry(0, 4'd3, 1'b1, 1'b1);
-        $display("PASS: gated wakeup on channel 0");
-
-        // TEST 3: Simultaneous independent wakeups on both channels.
-        reset_queue();
-        dispatch_bundle_i.lane0 = mk_uop(4'd4, 1'b1, 6'd20,
-                                           1'b1, 6'd21, 1'b1, 6'd22);
-        cycle(2'd1, '0, 1'b0, 2'd1, 1);
-        check_entry(0, 4'd4, 1'b0, 1'b0);
-
-        completion_valid_0_i = 1'b1;
-        completion_0_i.writeback_valid = 1'b1;
-        completion_0_i.writeback_pdst = 6'd20;
-        completion_valid_1_i = 1'b1;
-        completion_1_i.writeback_valid = 1'b1;
-        completion_1_i.writeback_pdst = 6'd21;
-        cycle(2'd0, '0, 1'b0, 2'd0, 1);
-        check_entry(0, 4'd4, 1'b1, 1'b1);
-        $display("PASS: dual completion wakeup");
-
-        // TEST 4: A completion in the DISPATCH cycle cannot be missed.
-        reset_queue();
-        dispatch_bundle_i.lane0 = mk_uop(4'd5, 1'b1, 6'd23,
-                                           1'b0, 6'd0, 1'b1, 6'd24);
-        completion_valid_1_i = 1'b1;
-        completion_1_i.writeback_valid = 1'b1;
-        completion_1_i.writeback_pdst = 6'd23;
-        cycle(2'd1, '0, 1'b0, 2'd1, 1);
-        check_entry(0, 4'd5, 1'b1, 1'b1);
-        $display("PASS: same-cycle dispatch/writeback bypass");
-
-        // TEST 5: Lane 1 depends on lane 0. A stale ready-table bit
-        // must not incorrectly mark lane 1 ready.
-        reset_queue();
-        phys_ready_i = '1; // Deliberately include stale ready[P30] = 1.
-        dispatch_bundle_i.lane0 = mk_uop(4'd6, 1'b1, 6'd1,
-                                           1'b1, 6'd2, 1'b1, 6'd30);
-        dispatch_bundle_i.lane1 = mk_uop(4'd7, 1'b1, 6'd30,
-                                           1'b1, 6'd3, 1'b1, 6'd31);
-        cycle(2'd2, '0, 1'b0, 2'd2, 2);
-        check_entry(1, 4'd7, 1'b0, 1'b1);
-
-        completion_valid_0_i = 1'b1;
-        completion_0_i.writeback_valid = 1'b1;
-        completion_0_i.writeback_pdst = 6'd30;
-        cycle(2'd0, '0, 1'b0, 2'd0, 2);
-        check_entry(1, 4'd7, 1'b1, 1'b1);
-        $display("PASS: same-bundle RAW dependency");
-
-        // TEST 6: Full queue, backpressure, issue+dispatch same edge,
-        // branch-resolution stall, and single-slot partial acceptance.
-        reset_queue();
-        phys_ready_i = '1;
-        dispatch_bundle_i.lane0 = mk_uop(4'd1, 1'b0, 6'd0,
-                                           1'b0, 6'd0, 1'b1, 6'd10);
-        dispatch_bundle_i.lane1 = mk_uop(4'd2, 1'b0, 6'd0,
-                                           1'b0, 6'd0, 1'b1, 6'd11);
-        for (int k = 1; k <= 4; k++)
-            cycle(2'd2, '0, 1'b0, 2'd2, 2*k);
-
-        cycle(2'd2, '0, 1'b0, 2'd0, 8); // Full, no issue.
-
-        dispatch_bundle_i.lane0 = mk_uop(4'd14, 1'b0, 6'd0,
-                                           1'b0, 6'd0, 1'b1, 6'd14);
-        dispatch_bundle_i.lane1 = mk_uop(4'd15, 1'b0, 6'd0,
-                                           1'b0, 6'd0, 1'b1, 6'd15);
-        cycle(2'd2, 8'b0010_0001, 1'b0, 2'd2, 8);
-        check_entry(0, 4'd14, 1'b1, 1'b1);
-        check_entry(5, 4'd15, 1'b1, 1'b1);
-        check_entry(1, 4'd2, 1'b1, 1'b1); // Unissued entry preserved.
-
-        cycle(2'd0, 8'b1000_0000, 1'b0, 2'd0, 7);
-        cycle(2'd2, '0, 1'b1, 2'd0, 7); // Branch resolution blocks dispatch.
-        cycle(2'd2, '0, 1'b0, 2'd1, 8); // Only one slot free: lane 0.
-        check_entry(7, 4'd14, 1'b1, 1'b1);
-        cycle(2'd2, '0, 1'b0, 2'd0, 8);
-        $display("PASS: full queue, reuse, partial acceptance, branch stall");
-
-        // TEST 7: P0 is ready even if the ready table says zero.
-        reset_queue();
-        phys_ready_i = '0;
-        dispatch_bundle_i.lane0 = mk_uop(4'd8, 1'b1, 6'd0,
-                                           1'b0, 6'd0, 1'b1, 6'd25);
-        cycle(2'd1, '0, 1'b0, 2'd1, 1);
-        check_entry(0, 4'd8, 1'b1, 1'b1);
-        $display("PASS: P0 readiness");
-
-        // Recovery across generation/index wrap: preserve older and resolving
-        // instructions, flush younger ones, and block new dispatch that cycle.
-        reset_queue();
-        dispatch_bundle_i.lane0 = mk_uop(14, 0, 0, 0, 0, 0, 0);
-        dispatch_bundle_i.lane0.rob_tag = rob_tag_t'(6'd62);
-        dispatch_bundle_i.lane1 = mk_uop(15, 0, 0, 0, 0, 0, 0);
-        dispatch_bundle_i.lane1.rob_tag = rob_tag_t'(6'd63);
-        cycle(2, '0, 0, 2, 2);
-        dispatch_bundle_i.lane0.rob_tag = rob_tag_t'(6'd0);
-        dispatch_bundle_i.lane1.rob_tag = rob_tag_t'(6'd1);
-        dispatch_bundle_i.lane0.under_unresolved_branch = 1;
-        dispatch_bundle_i.lane1.under_unresolved_branch = 1;
-        cycle(2, '0, 0, 2, 4);
-        branch_mispredict_i = 1;
-        branch_result_tag_i = rob_tag_t'(6'd63);
-        cycle(2, '0, 1, 0, 2);
-        check_entry(0, 14, 1, 1);
-        check_entry(1, 15, 1, 1);
-        assert(!dut.entries_q[2].valid && !dut.entries_q[3].valid)
-            else $fatal(1, "younger IQ entries survived squash");
-
-        // Correct prediction clears speculation while entries wait in the IQ.
-        reset_queue();
-        dispatch_bundle_i.lane0 = mk_uop(2, 1, 6'd30, 0, 0, 1, 6'd31);
-        dispatch_bundle_i.lane0.under_unresolved_branch = 1;
-        cycle(1, '0, 0, 1, 1);
-        branch_result_tag_i = rob_tag_t'(6'd1);
-        cycle(0, '0, 1, 0, 1);
-        assert(!dut.entries_q[0].uop.under_unresolved_branch)
-            else $fatal(1, "IQ did not clear speculation on correct resolution");
-        check_entry(0, 2, 0, 1);
-        $display("PASS: selective IQ squash, generation wrap and speculation clear");
-        $display("ALL PASS: issue_queue tests");
-        $finish;
+        if ($test$plusargs("trace")) begin
+            $dumpfile("build/waves/issue_queue.vcd"); $dumpvars(0, tb_issue_queue);
+        end
+        bundle = '0; offered = 0; grant = 0; wake1 = 0; wake2 = 0;
+        resolve = 0; mispredict = 0; branch_tag = rob_tag_t'(6'd63); dispatch_ready = 0;
+        foreach(expected[s]) expected[s] = '0;
+        step(); rst_n = 1;
+        // Sources that are unused or p0 are ready even when readiness is zero.
+        bundle.lane0 = make_uop(62); bundle.lane0.decoded.uses_rs1 = 0; bundle.lane0.psrc2 = 0;
+        bundle.lane1 = make_uop(63); offered = 2; step();
+        // Independent, sticky wakeups; changing dispatch readiness must not
+        // retroactively wake existing entries. Late masks refer to old slots.
+        dispatch_ready = '1; wake1[1] = 1; step(); step(); wake2[1] = 1; step();
+        // Both wakeups on an issued slot must not leak into its replacement.
+        grant[1] = 1; wake1[1] = 1; wake2[1] = 1; dispatch_ready = 0;
+        bundle.lane0 = make_uop(0); offered = 1; step();
+        // Same-bundle RAW uses allocation-adjusted dispatch_ready from the PRF.
+        // IQ is not responsible for deriving that mask or decoding WB packets.
+        bundle.lane0 = make_uop(1); bundle.lane0.pdst = 20;
+        bundle.lane1 = make_uop(2); bundle.lane1.psrc1 = 20;
+        dispatch_ready = '1; dispatch_ready[20] = 0; offered = 2; step();
+        // Fill to 16, reject overflow, then accept 1/2 with same-edge issue.
+        for (int pair = 0; pair < 6; pair++) begin
+            bundle.lane0 = make_uop(3+2*pair); bundle.lane1 = make_uop(4+2*pair); offered = 2; step();
+        end
+        offered = 2; step(); grant[7] = 1; offered = 2; step();
+        grant[0] = 1; grant[15] = 1; offered = 2; step();
+        // Recovery blocks dispatch, squashes only u=1 even across 63->0 wrap,
+        // and clears surviving u bits on a correct prediction.
+        resolve = 1; mispredict = 1; offered = 2; grant[3] = 1; step();
+        bundle.lane0 = make_uop(17); offered = 1; step(); resolve = 1; offered = 2; step();
+        // Reproducible randomized occupancy/readiness/recovery combinations.
+        // The dispatch controller enforces capacity; grants only name live slots.
+        for (int c = 0; c < 500; c++) begin
+            bundle.lane0 = make_uop(2*c); bundle.lane1 = make_uop(2*c+1);
+            bundle.lane0.psrc1 = phys_reg_t'($urandom_range(0,63));
+            bundle.lane1.psrc2 = phys_reg_t'($urandom_range(0,63));
+            offered = lane_count_t'($urandom_range(0,2));
+            dispatch_ready = {$urandom, $urandom};
+            foreach(expected[s]) begin
+                grant[s] = expected[s].valid && ($urandom_range(0,7) == 0);
+                wake1[s] = 1'($urandom_range(0,1)); wake2[s] = 1'($urandom_range(0,1));
+            end
+            resolve = ($urandom_range(0,19) == 0); mispredict = 1'($urandom_range(0,1));
+            step();
+        end
+        rst_n = 0; offered = 2; step(); rst_n = 1; step(); // Reset while populated.
+        $display("PASS: issue queue, %0d scoreboard cycles", checks); $finish;
     end
+    initial begin #20000; $fatal(1, "IQ timeout"); end
 endmodule

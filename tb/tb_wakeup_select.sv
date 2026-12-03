@@ -1,250 +1,173 @@
 `timescale 1ns/1ps
-
-module tb_wakeup_select #(
-    parameter int unsigned IQ_DEPTH = 8
-);
+module tb_wakeup_select;
     import rv32_ooo_pkg::*;
-
-    localparam int unsigned IQ_IDX_W = $clog2(IQ_DEPTH);
-
-    logic [IQ_DEPTH-1:0] valid_i;
-    logic [IQ_DEPTH-1:0] src1_ready_i;
-    logic [IQ_DEPTH-1:0] src2_ready_i;
-    rob_tag_t rob_tag_i [IQ_DEPTH];
-    uop_class_e uop_class_i [IQ_DEPTH];
-    rob_tag_t rob_head_tag_i;
-
-    logic [2:0] alu_ready_i;
-    logic branch_ready_i;
-    logic mem_ready_i;
-    logic csr_ready_i;
-
-    logic [IQ_DEPTH-1:0] issue_grant_o;
-    logic [1:0] issue_valid_o;
-    logic [IQ_IDX_W-1:0] issue_idx_o [2];
-
-    wakeup_select #(.IQ_DEPTH(IQ_DEPTH)) dut (
-        .valid_i(valid_i),
-        .src1_ready_i(src1_ready_i),
-        .src2_ready_i(src2_ready_i),
-        .rob_tag_i(rob_tag_i),
-        .uop_class_i(uop_class_i),
-        .rob_head_tag_i(rob_head_tag_i),
-        .alu_ready_i(alu_ready_i),
-        .branch_ready_i(branch_ready_i),
-        .mem_ready_i(mem_ready_i),
-        .csr_ready_i(csr_ready_i),
-        .issue_grant_o(issue_grant_o),
-        .issue_valid_o(issue_valid_o),
-        .issue_idx_o(issue_idx_o)
-    );
-
-    // Flattened ROB tag: generation bits followed by index bits.
-    function automatic rob_tag_t tag(input int unsigned flat);
-        return rob_tag_t'(ROB_TAG_W'(flat));
-    endfunction
-
-    task automatic reset_inputs();
-        valid_i         = '0;
-        src1_ready_i    = '0;
-        src2_ready_i    = '0;
-        rob_head_tag_i  = tag(0);
-        alu_ready_i     = '0;
-        branch_ready_i  = 1'b0;
-        mem_ready_i     = 1'b0;
-        csr_ready_i     = 1'b0;
-        for (int i = 0; i < IQ_DEPTH; i++) begin
-            rob_tag_i[i]   = '0;
-            uop_class_i[i] = UOP_INVALID;
+    localparam int N = 16;
+    logic [N-1:0] valid, ready1, ready2, wake1, wake2, grant;
+    renamed_uop_t uop[N], early_uop[3];
+    rob_tag_t head;
+    logic [2:0] alu_ready, early_valid, early_fire;
+    logic branch_ready, mem_ready, csr_ready, resolve, mispredict, early_enable;
+    logic [3:0] wb_valid;
+    phys_reg_t wb_dst[4];
+    logic [4:0] issued;
+    logic [3:0] idx[5];
+    int checks = 0;
+    wakeup_select dut(.valid_i(valid), .src1_ready_i(ready1), .src2_ready_i(ready2),
+        .uop_i(uop), .rob_head_tag_i(head), .alu_ready_i(alu_ready), .branch_ready_i(branch_ready),
+        .mem_ready_i(mem_ready), .csr_ready_i(csr_ready), .branch_resolve_valid_i(resolve),
+        .branch_mispredict_i(mispredict), .wb_valid_i(wb_valid), .wb_pdst_i(wb_dst),
+        .wakeup_src1_o(wake1), .wakeup_src2_o(wake2), .early_enable_i(early_enable),
+        .r_valid_i(early_valid), .r_to_e_fire_i(early_fire), .r_uop_i(early_uop),
+        .issue_grant_o(grant), .issue_valid_o(issued), .issue_idx_o(idx));
+    task automatic clear_inputs;
+        valid = 0; ready1 = '1; ready2 = '1; head = '0;
+        alu_ready = '1; branch_ready = 1; mem_ready = 1; csr_ready = 1;
+        resolve = 0; mispredict = 0; early_enable = 0; early_valid = 0; early_fire = 0; wb_valid = 0;
+        foreach(wb_dst[p]) wb_dst[p] = phys_reg_t'(p+7);
+        foreach(early_uop[p]) begin
+            early_uop[p] = '0; early_uop[p].decoded.uop_class = UOP_ALU;
+            early_uop[p].has_destination = 1; early_uop[p].pdst = phys_reg_t'(p+7);
+        end
+        foreach(uop[s]) begin
+            uop[s] = '0; uop[s].rob_tag = rob_tag_t'(ROB_TAG_W'(s));
+            uop[s].decoded.uop_class = UOP_ALU; uop[s].decoded.uses_rs1 = 1; uop[s].decoded.uses_rs2 = 1;
+            uop[s].psrc1 = 7; uop[s].psrc2 = 8;
         end
     endtask
-
-    task automatic add_entry(
-        input int idx,
-        input int unsigned flat_rob_tag,
-        input uop_class_e cls,
-        input bit r1 = 1'b1,
-        input bit r2 = 1'b1
-    );
-        valid_i[idx]      = 1'b1;
-        src1_ready_i[idx] = r1;
-        src2_ready_i[idx] = r2;
-        rob_tag_i[idx]    = tag(flat_rob_tag);
-        uop_class_i[idx]  = cls;
-    endtask
-
-    // Check both the grant mask and the ORDERED issue slots.
-    // Pass -1 for an unused issue slot.
-    task automatic expect_issue(
-        input string test_name,
-        input int first_idx,
-        input int second_idx
-    );
-        logic [IQ_DEPTH-1:0] expected_grant;
-        logic [1:0] expected_valid;
-
-        expected_grant = '0;
-        expected_valid = '0;
-        if (first_idx >= 0) begin
-            expected_grant[first_idx] = 1'b1;
-            expected_valid[0] = 1'b1;
+    task automatic check;
+        bit eligible[N], consumed[N];
+        logic [15:0] want_wake1, want_wake2, want_grant;
+        int winner[5];
+        want_wake1 = 0; want_wake2 = 0; want_grant = 0;
+        foreach(uop[s]) begin
+            bit r1, r2;
+            r1 = ready1[s]; r2 = ready2[s]; consumed[s] = 0;
+            for (int p = 0; p < 4; p++) if (valid[s] && wb_valid[p] && wb_dst[p] != 0) begin
+                if (uop[s].decoded.uses_rs1 && uop[s].psrc1 == wb_dst[p]) want_wake1[s] = 1;
+                if (uop[s].decoded.uses_rs2 && uop[s].psrc2 == wb_dst[p]) want_wake2[s] = 1;
+            end
+            r1 |= want_wake1[s]; r2 |= want_wake2[s];
+            // Early wakeup is a scheduling promise only: do not persist it as
+            // a late mask, and do not apply it to the memory/CSR lane.
+            if (uop[s].decoded.uop_class inside {UOP_ALU,UOP_BRANCH,UOP_JUMP})
+                for (int p = 0; p < 3; p++)
+                    if (early_enable && early_valid[p] && early_fire[p] && early_uop[p].has_destination &&
+                        early_uop[p].pdst != 0 && early_uop[p].decoded.uop_class == UOP_ALU) begin
+                        r1 |= uop[s].decoded.uses_rs1 && uop[s].psrc1 == early_uop[p].pdst;
+                        r2 |= uop[s].decoded.uses_rs2 && uop[s].psrc2 == early_uop[p].pdst;
+                    end
+            eligible[s] = valid[s] && r1 && r2 &&
+                !(resolve && mispredict && uop[s].under_unresolved_branch) &&
+                int'(rob_tag_distance(uop[s].rob_tag, head)) < ROB_ENTRY_COUNT;
         end
-        if (second_idx >= 0) begin
-            expected_grant[second_idx] = 1'b1;
-            expected_valid[1] = 1'b1;
+        foreach(winner[p]) winner[p] = -1;
+        // Traverse age order (independent of DUT's min-reduction): branch is
+        // assigned first so a writing jump reserves shared ALU2 writeback.
+        for (int age = 0; age < 16; age++) foreach(uop[s])
+            if (eligible[s] && int'(rob_tag_distance(uop[s].rob_tag, head)) == age &&
+                branch_ready && winner[3] < 0 && uop[s].decoded.uop_class inside {UOP_BRANCH,UOP_JUMP})
+                winner[3] = s;
+        for (int p = 0; p < 3; p++) begin
+            bit blocked;
+            blocked = 0;
+            if (p == 2 && winner[3] >= 0)
+                blocked = uop[winner[3]].has_destination && uop[winner[3]].pdst != 0;
+            for (int age = 0; age < 16; age++) foreach(uop[s])
+                if (alu_ready[p] && !blocked && winner[p] < 0 && eligible[s] && !consumed[s] &&
+                    int'(rob_tag_distance(uop[s].rob_tag, head)) == age && uop[s].decoded.uop_class == UOP_ALU) begin
+                    winner[p] = s; consumed[s] = 1;
+                end
         end
-
-        // Combinational DUT: allow the outputs to settle.
+        foreach(uop[s]) if (eligible[s] && uop[s].rob_tag == head &&
+            ((mem_ready && uop[s].decoded.uop_class inside {UOP_LOAD,UOP_STORE}) ||
+             (csr_ready && uop[s].decoded.uop_class == UOP_CSR))) winner[4] = s;
         #1;
-
-        if (issue_grant_o !== expected_grant)
-            $fatal(1, "%s: grant=%b, expected=%b",
-                   test_name, issue_grant_o, expected_grant);
-
-        if (issue_valid_o !== expected_valid)
-            $fatal(1, "%s: issue_valid=%b, expected=%b",
-                   test_name, issue_valid_o, expected_valid);
-
-        if (first_idx >= 0 && issue_idx_o[0] !== IQ_IDX_W'(first_idx))
-            $fatal(1, "%s: issue_idx[0]=%0d, expected=%0d",
-                   test_name, issue_idx_o[0], first_idx);
-
-        if (second_idx >= 0 && issue_idx_o[1] !== IQ_IDX_W'(second_idx))
-            $fatal(1, "%s: issue_idx[1]=%0d, expected=%0d",
-                   test_name, issue_idx_o[1], second_idx);
-
-        $display("PASS: %-46s grant=%b valid=%b", test_name,
-                 issue_grant_o, issue_valid_o);
+        assert(wake1 == want_wake1 && wake2 == want_wake2) else $fatal(1, "late masks check=%0d", checks);
+        foreach(winner[p]) begin
+            assert(issued[p] == (winner[p] >= 0)) else $fatal(1, "lane availability check=%0d lane=%0d", checks, p);
+            if (winner[p] >= 0) begin
+                assert(int'(idx[p]) == winner[p]) else $fatal(1, "oldest selection check=%0d lane=%0d", checks, p);
+                want_grant[winner[p]] = 1;
+            end else assert(idx[p] == 0) else $fatal(1, "idle index");
+        end
+        assert(grant == want_grant && $countones(grant) == $countones(issued))
+            else $fatal(1, "duplicate/wrong issue grant");
+        checks++;
     endtask
-
     initial begin
-        if (IQ_DEPTH < 8)
-            $fatal(1, "This testbench requires IQ_DEPTH >= 8");
-
-        $display("Testing wakeup_select with IQ_DEPTH=%0d", IQ_DEPTH);
-
-        // 1. No valid IQ entries.
-        reset_inputs();
-        alu_ready_i = 3'b111;
-        branch_ready_i = 1'b1;
-        mem_ready_i = 1'b1;
-        csr_ready_i = 1'b1;
-        expect_issue("empty queue", -1, -1);
-
-        // 2. Single ALU instruction.
-        reset_inputs();
-        alu_ready_i = 3'b001;
-        add_entry(5, 4, UOP_ALU);
-        expect_issue("one ready ALU", 5, -1);
-
-        // 3. Two ALUs: selection is by ROB age, not IQ index.
-        reset_inputs();
-        alu_ready_i = 3'b011;
-        add_entry(1, 5, UOP_ALU);
-        add_entry(6, 2, UOP_ALU);
-        expect_issue("two ALUs, older is at higher IQ index", 6, 1);
-
-        // 4. Three eligible instructions: issue only the two oldest.
-        reset_inputs();
-        alu_ready_i = 3'b111;
-        add_entry(0, 8, UOP_ALU);
-        add_entry(3, 3, UOP_ALU);
-        add_entry(5, 6, UOP_ALU);
-        expect_issue("three ALUs, two oldest win", 3, 5);
-
-        // 5. Only one ALU is free; a younger load uses second slot.
-        reset_inputs();
-        alu_ready_i = 3'b001;
-        mem_ready_i = 1'b1;
-        add_entry(0, 1, UOP_ALU);
-        add_entry(1, 2, UOP_ALU);
-        add_entry(2, 3, UOP_LOAD);
-        expect_issue("ALU conflict: select load as second", 0, 2);
-
-        // 6. A source-1 dependency blocks the oldest instruction.
-        reset_inputs();
-        alu_ready_i = 3'b111;
-        add_entry(0, 1, UOP_ALU, 1'b0, 1'b1);
-        add_entry(1, 2, UOP_ALU);
-        add_entry(2, 3, UOP_ALU);
-        expect_issue("unready source 1 is skipped", 1, 2);
-
-        // 7. A source-2 dependency also blocks issue.
-        reset_inputs();
-        alu_ready_i = 3'b111;
-        add_entry(0, 1, UOP_ALU, 1'b1, 1'b0);
-        add_entry(1, 2, UOP_ALU);
-        expect_issue("unready source 2 is skipped", 1, -1);
-
-        // 8. All units busy: no grant, even though operands are ready.
-        reset_inputs();
-        add_entry(0, 1, UOP_ALU);
-        add_entry(1, 2, UOP_LOAD);
-        add_entry(2, 3, UOP_BRANCH);
-        expect_issue("all execution units busy", -1, -1);
-
-        // 9. Branch and jump share one branch resource.
-        reset_inputs();
-        branch_ready_i = 1'b1;
-        add_entry(1, 2, UOP_BRANCH);
-        add_entry(4, 1, UOP_JUMP);
-        expect_issue("branch and jump compete for one unit", 4, -1);
-
-        // 10. Loads and stores share one memory resource.
-        reset_inputs();
-        mem_ready_i = 1'b1;
-        add_entry(2, 3, UOP_STORE);
-        add_entry(7, 1, UOP_LOAD);
-        expect_issue("load and store compete for one unit", 7, -1);
-
-        // 11. CSR and ALU can issue together.
-        reset_inputs();
-        alu_ready_i = 3'b001;
-        csr_ready_i = 1'b1;
-        add_entry(0, 3, UOP_CSR);
-        add_entry(6, 1, UOP_ALU);
-        expect_issue("CSR and ALU issue together", 6, 0);
-
-        // 12. Modular ROB age calculation across 6-bit tag wraparound.
-        // Head=62: tag63 age1, tag0 age2, tag1 age3.
-        reset_inputs();
-        rob_head_tag_i = tag(62);
-        alu_ready_i = 3'b111;
-        add_entry(3, 1,  UOP_ALU);
-        add_entry(4, 63, UOP_ALU);
-        add_entry(7, 0,  UOP_ALU);
-        expect_issue("ROB tag wraparound (62,63,0,1)", 4, 7);
-
-        // 13. Ensure entries at the highest index are considered.
-        reset_inputs();
-        alu_ready_i = 3'b011;
-        add_entry(0, 4, UOP_ALU);
-        add_entry(IQ_DEPTH-1, 2, UOP_ALU);
-        expect_issue("highest IQ index is selectable", IQ_DEPTH-1, 0);
-
-        // 14. Invalid operation class must not issue.
-        reset_inputs();
-        alu_ready_i = 3'b111;
-        add_entry(0, 1, UOP_INVALID);
-        add_entry(1, 2, UOP_ALU);
-        expect_issue("invalid operation class is excluded", 1, -1);
-
-        // 15. Combinational response to ALU availability changes.
-        reset_inputs();
-        alu_ready_i = 3'b001;
-        add_entry(2, 1, UOP_ALU);
-        add_entry(6, 2, UOP_ALU);
-        expect_issue("one available ALU", 2, -1);
-        alu_ready_i = 3'b101;
-        expect_issue("two available ALUs", 2, 6);
-
-        // 16. No instruction may be selected twice.
-        reset_inputs();
-        alu_ready_i = 3'b111;
-        add_entry(0, 1, UOP_ALU);
-        expect_issue("one entry cannot occupy both issue slots", 0, -1);
-
-        $display("ALL WAKEUP_SELECT TESTS PASSED (IQ_DEPTH=%0d)", IQ_DEPTH);
-        $finish;
+        clear_inputs(); check();
+        // Max-width issue: three ALUs, one nonwriting branch, one head load.
+        valid = 16'h001f; uop[0].decoded.uop_class = UOP_LOAD; uop[4].decoded.uop_class = UOP_BRANCH; check();
+        assert(issued == 5'b11111) else $fatal(1, "five-lane setup");
+        // Writing jumps reserve ALU2. x0 and an unavailable branch must not.
+        uop[4].decoded.uop_class = UOP_JUMP; uop[4].has_destination = 1; uop[4].pdst = 20; check();
+        branch_ready = 0; check(); branch_ready = 1; uop[4].pdst = 0; check();
+        // All combinations of functional-unit availability, including holes.
+        for (int mask = 0; mask < 64; mask++) begin
+            {csr_ready,mem_ready,branch_ready,alu_ready} = 6'(mask); check();
+        end
+        clear_inputs(); valid = 1; ready1 = 0; ready2 = 0;
+        // Both operands required: late wakeups from all four ports, invalid
+        // ports ignored, p0 never broadcasts, unused operands never get masks.
+        for (int p = 0; p < 4; p++) begin
+            wb_valid = 4'(1<<p); wb_dst[p] = 7; check();
+            uop[0].psrc2 = 7; check(); wb_dst[p] = 0; check(); wb_valid = 0; check();
+        end
+        clear_inputs(); valid = 1; ready1 = 0; uop[0].psrc2 = 0;
+        // Every early port and every qualification bit; fire=0 also models a
+        // producer killed by recovery (the lane generates the qualified fire).
+        for (int p = 0; p < 3; p++) begin
+            uop[0].psrc1 = phys_reg_t'(p+7); early_valid = 3'(1<<p); early_fire = 0; early_enable = 1; check();
+            early_fire = early_valid; check(); early_enable = 0; check(); early_enable = 1;
+            early_uop[p].has_destination = 0; check(); early_uop[p].has_destination = 1;
+            early_uop[p].decoded.uop_class = UOP_LOAD; check(); early_uop[p].decoded.uop_class = UOP_ALU;
+            early_uop[p].pdst = 0; check(); early_uop[p].pdst = phys_reg_t'(p+7);
+            uop[0].decoded.uop_class = UOP_LOAD; check(); uop[0].decoded.uop_class = UOP_CSR; check();
+            uop[0].decoded.uop_class = UOP_BRANCH; check(); uop[0].decoded.uop_class = UOP_JUMP; check();
+            uop[0].decoded.uop_class = UOP_ALU;
+        end
+        // Sweep the live-window boundary, head-only issue rule, and unsupported
+        // class explicitly. A same index/different generation is NOT the head.
+        clear_inputs(); valid = 1; head = rob_tag_t'(6'd63);
+        for (int cls = 0; cls < 7; cls++) begin
+            uop[0].decoded.uop_class = uop_class_e'(cls);
+            for (int age = 0; age < 64; age++) begin
+                uop[0].rob_tag = rob_tag_t'(ROB_TAG_W'(63+age)); check();
+            end
+        end
+        // Both correct and incorrect recovery, with a ready older/younger pair.
+        clear_inputs(); valid = 3; uop[1].under_unresolved_branch = 1;
+        resolve = 1; check(); mispredict = 1; check();
+        // A producer that does not exist cannot wake a consumer, even if its
+        // stale fire/tag fields happen to match.
+        clear_inputs(); valid = 1; ready1 = 0;
+        early_enable = 1; early_fire = 7; early_valid = 0; check();
+        // Randomized legal unique tags plus a deliberately stale/out-of-window
+        // tag. Permuted slots prove age ordering across all generation wraps.
+        for (int c = 0; c < 1000; c++) begin
+            clear_inputs(); head = rob_tag_t'(ROB_TAG_W'(c)); valid = 16'($urandom);
+            ready1 = 16'($urandom); ready2 = 16'($urandom);
+            {csr_ready,mem_ready,branch_ready,alu_ready} = 6'($urandom);
+            wb_valid = 4'($urandom); early_valid = 3'($urandom); early_fire = 3'($urandom); early_enable = 1'($urandom);
+            resolve = 1'($urandom); mispredict = 1'($urandom);
+            foreach(uop[s]) begin
+                uop[s].rob_tag = rob_tag_t'(ROB_TAG_W'(c+(s*7)%16));
+                case ($urandom_range(0,6))
+                    0: uop[s].decoded.uop_class = UOP_BRANCH;
+                    1: uop[s].decoded.uop_class = UOP_JUMP;
+                    2: uop[s].decoded.uop_class = UOP_LOAD;
+                    3: uop[s].decoded.uop_class = UOP_STORE;
+                    4: uop[s].decoded.uop_class = UOP_CSR;
+                    default: uop[s].decoded.uop_class = UOP_ALU;
+                endcase
+                uop[s].has_destination = 1'($urandom); uop[s].pdst = phys_reg_t'($urandom_range(0,63));
+                uop[s].under_unresolved_branch = 1'($urandom);
+                uop[s].decoded.uses_rs1 = 1'($urandom); uop[s].decoded.uses_rs2 = 1'($urandom);
+                uop[s].psrc1 = phys_reg_t'($urandom_range(0,10)); uop[s].psrc2 = phys_reg_t'($urandom_range(0,10));
+            end
+            uop[15].rob_tag = rob_tag_t'(ROB_TAG_W'(c+16)); check();
+        end
+        $display("PASS: wakeup/select, %0d directed and oracle-checked cases", checks); $finish;
     end
+    initial begin #10000; $fatal(1, "wakeup timeout"); end
 endmodule

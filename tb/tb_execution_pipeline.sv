@@ -1,17 +1,20 @@
 `timescale 1ns/1ps
-// Integration fixture for the CDR execution path. The scheduler and 16-slot
-// completion buffer remain separate deliverables; picks are driven explicitly.
+// Execution-component fixture; picks are explicit. A controlled completion
+// grant pause tests recovery independently of draining the ROB-indexed buffer.
+// tb_backend_exec separately checks the actual, always-draining integration.
 module tb_execution_pipeline;
     import rv32_ooo_pkg::*;
     import backend_pkg::*;
     logic clk = 0, rst_n = 0;
     always #5 clk = ~clk;
     logic [3:0] pick_v, pick_u, e_v, w_v, w_fire, w_u;
+    logic [3:0] r_valid, r_spec, r_fire;
+    renamed_uop_t r_uop[4];
     renamed_uop_t pick_uop [4], e_uop [4], w_uop [4];
     logic [31:0] e_a [4], e_b [4], value [4], next_pc [4];
     logic [31:0] w_value [4], w_next_pc [4];
-    phys_reg_t read_tag [8], bypass_tag [8], write_tag [4];
-    logic [31:0] read_data [8], bypass_base [8], operand [8], write_data [4];
+    phys_reg_t read_tag [10], bypass_tag [8], write_tag [4];
+    logic [31:0] read_data [10], bypass_base [8], operand [8], write_data [4];
     logic [3:0] write_valid, write_spec, write_accept;
     logic [PHYS_REG_COUNT-1:0] alloc_mask, ready_bits, dispatch_ready_bits;
     execution_result_t results [4];
@@ -21,14 +24,23 @@ module tb_execution_pipeline;
     logic seed_valid;
     phys_reg_t seed_tag;
     logic [31:0] seed_value;
-    logic branch_buffer_ready, completion_valid, completion_ready;
+    logic completion_valid, completion_ready;
     execution_result_t completion;
+    logic [RB_INPUTS-1:0] rb_valid;
+    execution_result_t rb_input[RB_INPUTS], comp_packet[2];
+    rb_entry_t rb_entries[ROB_ENTRY_COUNT];
+    logic [ROB_ENTRY_COUNT-1:0] arb_grant, buffer_grant;
+    logic [1:0] comp_valid;
+    phys_reg_t comp_addr[2];
+    logic [31:0] comp_data[2];
     int resolve_count = 0;
 
     for (genvar lane = 0; lane < 4; lane++) begin : g_lane
         backend_lane pipeline(
             .clk_i(clk), .rst_ni(rst_n), .squash_i(squash), .clear_spec_i(clear_spec),
             .pick_v_i(pick_v[lane]), .pick_u_i(pick_u[lane]), .pick_uop_i(pick_uop[lane]),
+            .r_valid_o(r_valid[lane]), .r_spec_o(r_spec[lane]),
+            .r_to_e_fire_o(r_fire[lane]), .r_uop_o(r_uop[lane]),
             .r_psrc1_o(read_tag[2*lane]), .r_psrc2_o(read_tag[2*lane+1]),
             .rs1_data_i(read_data[2*lane]), .rs2_data_i(read_data[2*lane+1]),
             .e_v_o(e_v[lane]), .e_uop_o(e_uop[lane]), .e_a_o(e_a[lane]), .e_b_o(e_b[lane]),
@@ -85,7 +97,7 @@ module tb_execution_pipeline;
         write_tag[3] = seed_tag;
         write_data[3] = seed_value;
     end
-    physical_regfile #(.READ_PORTS(8), .WRITE_PORTS(4)) prf(
+    physical_regfile #(.READ_PORTS(10), .WRITE_PORTS(4)) prf(
         .clk_i(clk), .rst_ni(rst_n), .read_addr_i(read_tag), .read_data_o(read_data),
         .wb_valid_i(write_valid), .wb_spec_i(write_spec),
         .wb_pdst_i(write_tag), .wb_data_i(write_data), .wb_accept_o(write_accept),
@@ -95,19 +107,37 @@ module tb_execution_pipeline;
     bypass_network #(.READ_PORTS(8), .WRITE_PORTS(4)) bypass(
         .source_tag_i(bypass_tag), .prf_data_i(bypass_base), .wb_valid_i(write_accept),
         .wb_tag_i(write_tag), .wb_data_i(write_data), .operand_o(operand));
-    result_buffer branch_completion(
-        .clk_i(clk), .rst_ni(rst_n), .squash_i(squash), .clear_spec_i(clear_spec),
-        .input_valid_i(w_fire[LANE_BR]), .input_ready_o(branch_buffer_ready),
-        .input_result_i(results[LANE_BR]), .output_valid_o(completion_valid),
-        .output_ready_i(completion_ready), .output_result_o(completion));
+    // Buffer metadata only; completion data must be read back from the PRF.
+    // Only branches enter this focused fixture's buffer. Full five-input
+    // traffic and two-output draining are exercised in tb_backend_exec.
+    always_comb begin
+        rb_valid = '0;
+        foreach(rb_input[p]) rb_input[p] = '0;
+        rb_valid[LANE_BR] = w_fire[LANE_BR];
+        rb_input[LANE_BR] = results[LANE_BR];
+    end
+    assign buffer_grant = completion_ready ? arb_grant : '0;
+    assign read_tag[8] = comp_addr[0];
+    assign read_tag[9] = comp_addr[1];
+    assign comp_data[0] = read_data[8];
+    assign comp_data[1] = read_data[9];
+    assign completion_valid = comp_valid[0];
+    assign completion = comp_packet[0];
+    result_buffer branch_completion(.clk_i(clk), .rst_ni(rst_n),
+        .branch_resolve_valid_i(resolve), .branch_mispredict_i(mispredict),
+        .result_valid_i(rb_valid), .result_i(rb_input),
+        .completion_grant_i(buffer_grant), .entry_o(rb_entries));
+    completion_arbiter arbiter(.rst_ni(rst_n), .rob_head_tag_i(rob_tag_t'('0)),
+        .entry_i(rb_entries), .completion_grant_o(arb_grant),
+        .prf_read_addr_o(comp_addr), .prf_read_data_i(comp_data),
+        .completion_valid_o(comp_valid), .completion_o(comp_packet));
 
     always @(posedge clk) if (rst_n) begin
         if (resolve) resolve_count++;
         assert(!(w_fire[2] && results[2].writeback_valid &&
                  w_fire[3] && results[3].writeback_valid))
             else $fatal(1, "test violated ALU2/jump write-port reservation");
-        assert(!w_fire[3] || branch_buffer_ready)
-            else $fatal(1, "test issued branch without completion capacity");
+        assert(!comp_valid[1]) else $fatal(1, "fixture expects only one outstanding branch");
     end
 
     function automatic renamed_uop_t alu_uop(input int tag, dest,
@@ -229,6 +259,10 @@ module tb_execution_pipeline;
         idle(); pick_uop[0] = alu_uop(6, 47, 1); pick_v = 1; pick_u = 1; tick();
         pick_uop[0] = alu_uop(7, 48, 1); tick();
         assert(squash && e_v[0] && w_v[3]) else $fatal(1, "recovery setup");
+        // Early wakeup must not promise the result of an R-stage producer
+        // killed on this recovery edge, even though raw R valid is still high.
+        assert(r_valid[0] && r_spec[0] && !r_fire[0] && r_uop[0].rob_tag == rob_tag_t'(6'd7))
+            else $fatal(1, "wrong-path R producer advertised early wakeup");
         pick_uop[0] = alu_uop(8, 49, 1); tick(); idle();
         repeat (3) begin tick(); assert(!w_fire[0]) else $fatal(1, "squashed stage escaped"); end
         assert(prf.entries_q[47].data == 0 && prf.entries_q[48].data == 0 && prf.entries_q[49].data == 0)
@@ -329,7 +363,7 @@ module tb_execution_pipeline;
         // Reset with work in flight removes all valid stages.
         pick_uop[0] = alu_uop(31, 56); pick_v = 1; tick(); idle();
         rst_n = 0; tick(); rst_n = 1; tick();
-        assert(w_v == 0 && e_v == 0 && !resolve && !completion_valid)
+        assert(w_v == 0 && e_v == 0 && r_valid == 0 && r_fire == 0 && !resolve && !completion_valid)
             else $fatal(1, "reset did not invalidate execution path");
         $display("PASS: execution pipeline (3 ALUs, combined PRF, W->E and W->R forwarding, speculative storage, branch recovery)");
         $finish;

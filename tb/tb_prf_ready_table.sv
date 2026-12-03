@@ -112,6 +112,16 @@ module tb_prf_ready_table;
         tick(); wb_valid = 0; #1;
         assert(read_data[0] == 703) else $fatal(1, "stored port priority");
 
+        // Dispatch is blocked during resolution. Even if a stale allocation
+        // mask is present, recovery must promote the shadow and keep it ready.
+        wb_valid = 1; wb_spec = 1; wb_data[0] = 800; tick(); wb_valid = 0;
+        resolve = 1; alloc_mask[45] = 1; #1;
+        assert(dispatch_ready_bits[45]) else $fatal(1, "allocation incorrectly overrode resolution");
+        tick(); resolve = 0; alloc_mask = 0; #1;
+        assert(read_data[0] == 800 && ready_bits[45] && !dut.entries_q[45].spec_valid)
+            else $fatal(1, "resolution/allocation priority");
+
+        // Reset while populated rejects all current writers and clears data.
         rst_n = 0; wb_valid = '1; #1;
         assert(wb_accept == 0) else $fatal(1, "write accepted during reset");
         tick(); rst_n = 1; wb_valid = 0; #1;

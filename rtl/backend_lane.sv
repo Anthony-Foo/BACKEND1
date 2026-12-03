@@ -15,6 +15,12 @@ module backend_lane
     input  logic            pick_u_i,      // live u from the IQ (uop's copy may be stale)
     input  renamed_uop_t    pick_uop_i,
 
+    // Early wakeup observes the live R-stage state, not stale uop metadata.
+    output logic            r_valid_o,
+    output logic            r_spec_o,
+    output logic            r_to_e_fire_o,
+    output renamed_uop_t    r_uop_o,
+
     // R: PRF read
     output phys_reg_t       r_psrc1_o,
     output phys_reg_t       r_psrc2_o,
@@ -82,6 +88,13 @@ module backend_lane
 
     // Set outputs
     always_comb begin
+        r_valid_o = r_v;
+        r_spec_o = r_u;
+        r_uop_o = r_uop;
+        // Existing pipeline has no stall input. If stalls are added, this
+        // must also require actual E-stage acceptance.
+        r_to_e_fire_o = rst_ni && next_v(r_v, r_u, squash_i);
+
         // Outputs to PRF
         r_psrc1_o = r_uop.psrc1;
         r_psrc2_o = r_uop.psrc2;

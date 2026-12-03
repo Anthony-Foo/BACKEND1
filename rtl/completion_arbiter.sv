@@ -1,55 +1,101 @@
-// Select up to 2 oldest valid completion packets. Input sources must hold
-// valid/data until ready, i.e., implement one-slot holding registers.
-module completion_arbiter #(
-    parameter int unsigned SOURCES = 5
-) (
-    input  rv32_ooo_pkg::rob_tag_t rob_head_tag_i,
-    input  logic [SOURCES-1:0] src_valid_i,
-    input  rv32_ooo_pkg::execution_result_t src_result_i [SOURCES],
-    output logic [SOURCES-1:0] src_ready_o,
-    output logic completion_valid_0_o,
-    output logic completion_valid_1_o,
-    output rv32_ooo_pkg::execution_result_t completion_0_o,
-    output rv32_ooo_pkg::execution_result_t completion_1_o
-);
+`timescale 1ns/1ps
+
+module completion_arbiter
     import rv32_ooo_pkg::*;
-    int first, second;
-    rob_tag_flat_t first_age, second_age, age;
+    import backend_pkg::*;
+(
+    input logic rst_ni,
+
+    // ROB head for oldest-first selection
+    input rob_tag_t rob_head_tag_i,
+
+    // Result buffer interface
+    input rb_entry_t entry_i [ROB_ENTRY_COUNT],
+    output logic [ROB_ENTRY_COUNT-1:0] completion_grant_o,
+
+    // PRF read interface
+    output phys_reg_t prf_read_addr_o [2],
+    input logic [XLEN-1:0] prf_read_data_i [2],
+
+    // Frontend completion interface
+    output logic [1:0] completion_valid_o,
+    output execution_result_t completion_o [2]
+);
+
+    int first_pick;
+    int second_pick;
+    int idx;
     always_comb begin
-        first = -1;
-        second = -1;
-        first_age = '1;
-        second_age = '1;
-        age = '0;
-        src_ready_o = '0;
-        completion_valid_0_o = 1'b0;
-        completion_valid_1_o = 1'b0;
-        completion_0_o = '0;
-        completion_1_o = '0;
-        for (int i=0; i<SOURCES; i++) begin
-            if (src_valid_i[i]) begin
-                age = rob_tag_distance(src_result_i[i].rob_tag, rob_head_tag_i);
-                if (first == -1 || age < first_age) begin
-                    second = first;
-                    second_age = first_age;
-                    first = i;
-                    first_age = age;
-                end else if (second == -1 || age < second_age) begin
-                    second = i;
-                    second_age = age;
-                end
+        first_pick  = -1;
+        second_pick = -1;
+        completion_valid_o = '0;
+        completion_grant_o = '0;
+        prf_read_addr_o[0] = '0;
+        prf_read_addr_o[1] = '0;
+
+        for (int i = 0; i < ROB_ENTRY_COUNT; i++) begin
+            idx = (int'(rob_head_tag_i.index) + i)
+                % ROB_ENTRY_COUNT;
+
+            if (rst_ni && entry_i[idx].valid && !entry_i[idx].under_unresolved_branch) begin
+                if (first_pick == -1)
+                    first_pick = idx;
+                else if (second_pick == -1)
+                    second_pick = idx;
             end
         end
-        if (first >= 0) begin
-            completion_valid_0_o = 1'b1;
-            completion_0_o = src_result_i[first];
-            src_ready_o[first] = 1'b1;
+
+        if(first_pick >= 0) begin
+            completion_valid_o[0] = 1'b1;
+            completion_grant_o[first_pick] = 1'b1;
+            if (entry_i[first_pick].writeback_valid)
+                prf_read_addr_o[0] = entry_i[first_pick].writeback_pdst;
         end
-        if (second >= 0) begin
-            completion_valid_1_o = 1'b1;
-            completion_1_o = src_result_i[second];
-            src_ready_o[second] = 1'b1;
+        if(second_pick >= 0) begin
+            completion_valid_o[1] = 1'b1;
+            completion_grant_o[second_pick] = 1'b1;
+            if (entry_i[second_pick].writeback_valid)
+                prf_read_addr_o[1] = entry_i[second_pick].writeback_pdst;
         end
     end
-    // TODO: incorporate live-tag validation, flush priority and exceptions.
+
+    always_comb begin
+        completion_o[0] = '0;
+        completion_o[1] = '0;
+
+        if (first_pick >= 0) begin
+            completion_o[0].rob_tag =
+                entry_i[first_pick].rob_tag;
+
+            completion_o[0].writeback_valid =
+                entry_i[first_pick].writeback_valid;
+
+            completion_o[0].writeback_pdst =
+                entry_i[first_pick].writeback_pdst;
+
+            completion_o[0].under_unresolved_branch =
+                entry_i[first_pick].under_unresolved_branch;
+
+            if (entry_i[first_pick].writeback_valid)
+                completion_o[0].value = prf_read_data_i[0];
+        end
+
+        if (second_pick >= 0) begin
+            completion_o[1].rob_tag =
+                entry_i[second_pick].rob_tag;
+
+            completion_o[1].writeback_valid =
+                entry_i[second_pick].writeback_valid;
+
+            completion_o[1].writeback_pdst =
+                entry_i[second_pick].writeback_pdst;
+
+            completion_o[1].under_unresolved_branch =
+                entry_i[second_pick].under_unresolved_branch;
+
+            if (entry_i[second_pick].writeback_valid)
+                completion_o[1].value = prf_read_data_i[1];
+        end
+    end
 endmodule
+

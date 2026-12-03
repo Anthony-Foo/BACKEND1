@@ -1,31 +1,68 @@
-// One-entry elastic completion buffer (ready/valid handshake).
-module result_buffer (
+module result_buffer 
+    import rv32_ooo_pkg::*;
+    import backend_pkg::*;
+(
     input  logic clk_i,
     input  logic rst_ni,
-    input  logic flush_i,
-    input  logic input_valid_i,
-    output logic input_ready_o,
-    input  rv32_ooo_pkg::execution_result_t input_result_i,
-    output logic output_valid_o,
-    input  logic output_ready_i,
-    output rv32_ooo_pkg::execution_result_t output_result_o
+
+    input  logic branch_resolve_valid_i,
+    input  logic branch_mispredict_i,
+
+    input  logic [RB_INPUTS-1:0] result_valid_i,
+    input  execution_result_t result_i [RB_INPUTS],
+
+    input logic [ROB_ENTRY_COUNT-1:0] completion_grant_i,
+    output rb_entry_t entry_o [ROB_ENTRY_COUNT]
 );
-    import rv32_ooo_pkg::*;
-    logic full_q;
-    execution_result_t data_q;
-    assign input_ready_o = !full_q || output_ready_i;
-    assign output_valid_o = full_q && !flush_i;
-    assign output_result_o = data_q;
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni) begin
-            full_q <= 1'b0;
-            data_q <= '0;
-        end else if (flush_i) begin
-            full_q <= 1'b0;
-        end else if (input_ready_o) begin
-            full_q <= input_valid_i;
-            if (input_valid_i) data_q <= input_result_i;
+
+    rb_entry_t entries_q [ROB_ENTRY_COUNT];
+    rb_entry_t entries_d [ROB_ENTRY_COUNT];
+    assign entry_o = entries_q;
+
+    always_comb begin
+        entries_d = entries_q;
+
+        for (int i = 0; i < ROB_ENTRY_COUNT; i++) begin
+            if (completion_grant_i[i])
+                entries_d[i].valid = 1'b0;
+        end
+
+        for (int i = 0; i < RB_INPUTS; i++) begin
+            if (result_valid_i[i]) begin
+                entries_d[result_i[i].rob_tag.index] = '{
+                    valid: 1'b1,
+                    rob_tag: result_i[i].rob_tag,
+                    writeback_valid: result_i[i].writeback_valid,
+                    writeback_pdst: result_i[i].writeback_pdst,
+                    under_unresolved_branch:
+                        result_i[i].under_unresolved_branch
+                };
+            end
+        end
+
+        if (branch_resolve_valid_i) begin
+            for (int i = 0; i < ROB_ENTRY_COUNT; i++) begin
+                if (entries_d[i].valid && entries_d[i].under_unresolved_branch) begin
+                    if (branch_mispredict_i) begin
+                        entries_d[i].valid = 1'b0;
+                    end 
+                    else begin
+                        entries_d[i].under_unresolved_branch = 1'b0;
+                    end
+                end
+            end
         end
     end
-    // TODO: replace global flush with selective younger-than-branch squash.
+
+    always_ff @(posedge clk_i) begin
+        if (!rst_ni) begin
+            for (int i = 0; i < ROB_ENTRY_COUNT; i++)
+                entries_q[i].valid <= 1'b0;
+        end 
+        else begin
+            entries_q <= entries_d;
+        end
+    end
+    
+    
 endmodule

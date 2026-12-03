@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 
 module issue_queue #(
-    parameter int unsigned IQ_DEPTH = 8
+    parameter int unsigned IQ_DEPTH = 16
 ) (
     input  logic clk_i,
     input  logic rst_ni,
@@ -17,17 +17,19 @@ module issue_queue #(
     // Grants indicate instructions actually accepted for execution.
     input  logic [IQ_DEPTH-1:0] issue_grant_i,
 
-    // Physical register readiness (from external ready table)
-    input  logic [rv32_ooo_pkg::PHYS_REG_COUNT-1:0] phys_ready_i,
+    // Dispatch-only readiness: includes same-cycle PRF writes and allocations.
+    input logic [rv32_ooo_pkg::PHYS_REG_COUNT-1:0] dispatch_ready_i,
 
-    // Two completion channels
-    input  logic completion_valid_0_i,
-    input  rv32_ooo_pkg::execution_result_t completion_0_i,
+    // Late wakeup masks for the CURRENT registered IQ entries.
+    input logic [IQ_DEPTH-1:0] wakeup_src1_i,
+    input logic [IQ_DEPTH-1:0] wakeup_src2_i,
 
-    input  logic completion_valid_1_i,
-    input  rv32_ooo_pkg::execution_result_t completion_1_i,
+    output logic [$clog2(IQ_DEPTH + 1)-1:0] free_slots_o,
+    output logic [IQ_DEPTH-1:0] entry_valid_o,
+    output logic [IQ_DEPTH-1:0] entry_src1_ready_o,
+    output logic [IQ_DEPTH-1:0] entry_src2_ready_o,
+    output rv32_ooo_pkg::renamed_uop_t entry_uop_o [IQ_DEPTH]
 
-    output logic [$clog2(IQ_DEPTH + 1)-1:0] free_slots_o
 );
 
     import rv32_ooo_pkg::*;
@@ -45,31 +47,12 @@ module issue_queue #(
     int first_free;
     int second_free;
 
-    logic wakeup_0;
-    logic wakeup_1;
-
-    assign wakeup_0 =
-        completion_valid_0_i &&
-        completion_0_i.writeback_valid &&
-        (completion_0_i.writeback_pdst != '0);
-
-    assign wakeup_1 =
-        completion_valid_1_i &&
-        completion_1_i.writeback_valid &&
-        (completion_1_i.writeback_pdst != '0);
-
-
     function automatic logic source_ready_at_entry(
         input logic uses_source,
         input phys_reg_t source_tag
     );
-        return !uses_source ||
-               (source_tag == '0) ||
-               phys_ready_i[source_tag] ||
-               (wakeup_0 &&
-                completion_0_i.writeback_pdst == source_tag) ||
-               (wakeup_1 &&
-                completion_1_i.writeback_pdst == source_tag);
+        return !uses_source || (source_tag == '0) ||
+               dispatch_ready_i[source_tag];
     endfunction
 
     function automatic logic is_younger_than_branch(
@@ -80,7 +63,7 @@ module issue_queue #(
 
         distance = rob_tag_distance(instruction_tag, branch_tag);
 
-        return (distance > 0) && (distance < ROB_ENTRY_COUNT);
+        return (distance > 0) && (distance < rob_tag_flat_t'(ROB_ENTRY_COUNT));
     endfunction
 
     always_comb begin
@@ -104,34 +87,15 @@ module issue_queue #(
 
             if (entries_q[i].valid) begin
 
-                if (entries_q[i].uop.decoded.uses_rs1 &&
-                    ((wakeup_0 &&
-                      entries_q[i].uop.psrc1 ==
-                      completion_0_i.writeback_pdst) ||
-                     (wakeup_1 &&
-                      entries_q[i].uop.psrc1 ==
-                      completion_1_i.writeback_pdst))) begin
-
-                    entries_d[i].src1_ready = 1'b1;
-                end
-
-                if (entries_q[i].uop.decoded.uses_rs2 &&
-                    ((wakeup_0 &&
-                      entries_q[i].uop.psrc2 ==
-                      completion_0_i.writeback_pdst) ||
-                     (wakeup_1 &&
-                      entries_q[i].uop.psrc2 ==
-                      completion_1_i.writeback_pdst))) begin
-
-                    entries_d[i].src2_ready = 1'b1;
-                end
+                entries_d[i].src1_ready = entries_q[i].src1_ready | wakeup_src1_i[i];
+                entries_d[i].src2_ready = entries_q[i].src2_ready | wakeup_src2_i[i];
             end
 
             if (issue_grant_i[i] && entries_q[i].valid)
                 entries_d[i] = '0;
         end
 
-        if (dispatch_accept_count_i >= 2'd1) begin
+        if (!branch_resolve_valid_i && dispatch_accept_count_i >= 2'd1 && first_free >= 0) begin
             entries_d[first_free].valid = 1'b1;
             entries_d[first_free].uop = dispatch_bundle_i.lane0;
 
@@ -148,7 +112,7 @@ module issue_queue #(
                 );
         end
 
-        if (dispatch_accept_count_i == 2'd2) begin
+        if (!branch_resolve_valid_i && dispatch_accept_count_i == 2'd2 && second_free >= 0) begin
             entries_d[second_free].valid = 1'b1;
             entries_d[second_free].uop = dispatch_bundle_i.lane1;
 
@@ -156,39 +120,33 @@ module issue_queue #(
                 source_ready_at_entry(
                     dispatch_bundle_i.lane1.decoded.uses_rs1,
                     dispatch_bundle_i.lane1.psrc1
-                ) &&
-                // Lane 1 must wait if it depends on lane 0.
-                !(dispatch_bundle_i.lane0.has_destination &&
-                  dispatch_bundle_i.lane0.pdst != '0 &&
-                  dispatch_bundle_i.lane1.decoded.uses_rs1 &&
-                  dispatch_bundle_i.lane1.psrc1 ==
-                  dispatch_bundle_i.lane0.pdst);
+                );
 
             entries_d[second_free].src2_ready =
                 source_ready_at_entry(
                     dispatch_bundle_i.lane1.decoded.uses_rs2,
                     dispatch_bundle_i.lane1.psrc2
-                ) &&
-                !(dispatch_bundle_i.lane0.has_destination &&
-                  dispatch_bundle_i.lane0.pdst != '0 &&
-                  dispatch_bundle_i.lane1.decoded.uses_rs2 &&
-                  dispatch_bundle_i.lane1.psrc2 ==
-                  dispatch_bundle_i.lane0.pdst);
+                );
         end
 
-        if (branch_resolve_valid_i && branch_mispredict_i) begin
+        // Branch recovery
+        if (branch_resolve_valid_i) begin
             for (int i = 0; i < IQ_DEPTH; i++) begin
-                if (entries_q[i].valid &&
-                    is_younger_than_branch(
-                        entries_q[i].uop.rob_tag,
-                        branch_result_tag_i)) begin
-                    entries_d[i] = '0;
+                if (entries_d[i].valid) begin
+                    if (branch_mispredict_i) begin
+                        // Squash speculative instructions
+                        if (entries_d[i].uop.under_unresolved_branch)
+                            entries_d[i] = '0;
+                    end else begin
+                        // Correct prediction: clear speculation
+                        entries_d[i].uop.under_unresolved_branch = 1'b0;
+                    end
                 end
             end
         end
     end
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    always_ff @(posedge clk_i) begin
         
         if (!rst_ni) begin
             for (int i = 0; i < IQ_DEPTH; i++)
@@ -209,4 +167,12 @@ module issue_queue #(
         end
     end
 
+    always_comb begin
+        for (int i = 0; i < IQ_DEPTH; i++) begin
+            entry_valid_o[i] = entries_q[i].valid;
+            entry_src1_ready_o[i] = entries_q[i].src1_ready;
+            entry_src2_ready_o[i] = entries_q[i].src2_ready;
+            entry_uop_o[i] = entries_q[i].uop;
+        end
+    end
 endmodule

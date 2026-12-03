@@ -2,7 +2,7 @@
 
 module physical_regfile #(
     parameter int unsigned READ_PORTS = 12,
-    parameter int unsigned WRITE_PORTS = 4,
+    parameter int unsigned WRITE_PORTS = 4
 ) (
     input logic clk_i,
     input logic rst_ni,
@@ -90,7 +90,6 @@ module physical_regfile #(
             end
         end
 
-        // P0 is hardwired and never allocated or written.
         entries_d[0] = '0;
         entries_d[0].ready = 1'b1;
     end

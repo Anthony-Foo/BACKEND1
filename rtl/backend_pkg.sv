@@ -1,6 +1,7 @@
 
 package backend_pkg;
 
+    import rv32_ooo_pkg::*;
     // Sizes
     localparam int unsigned IQ_DEPTH        = 16;
     localparam int unsigned NUM_EXEC_LANES  = 4;    // ALU0, ALU1, ALU2, branch
@@ -54,5 +55,13 @@ package backend_pkg;
     function automatic logic next_u(input logic u, clear_spec);
         return u && !clear_spec;
     endfunction
+    
+    typedef struct packed {
+        logic       valid;
+        rob_tag_t   rob_tag;
+        logic       writeback_valid;
+        phys_reg_t  writeback_pdst;
+        logic       under_unresolved_branch;
+    } rb_entry_t;
 
 endpackage

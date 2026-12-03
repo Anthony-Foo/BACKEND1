@@ -53,7 +53,7 @@ module backend_top (
     // ------------------------------------------------------------
     // Dispatch controller
     // ------------------------------------------------------------
-    dispatch_control u_dispatch_control #(
+    dispatch_control #(
         .IQ_DEPTH(IQ_DEPTH)
     ) u_dispatch_control (
         .dispatch_count_i(fb.dispatch_count),

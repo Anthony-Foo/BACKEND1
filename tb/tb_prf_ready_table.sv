@@ -200,10 +200,32 @@ module tb_prf_ready_table;
         read_addr_i[8] = 0;
         #1;
         check(read_data_o[8] === 0 && ready_bits_o[0],"P0 permanent zero");
+
+        $display("CASE: same-cycle writeback forwarding");
+        idle();
+        alloc(48, 49);
+        alloc(50, 51);
+
+        for (int w = 0; w < 4; w++)
+            wr(w, 48 + w, 1000 + w);
+
+        for (int offset = 0; offset < 4; offset++) begin
+            for (int r = 0; r < 12; r++)
+                read_addr_i[r] = phys_reg_t'(48 + (r + offset) % 4);
+            #1;
+            for (int r = 0; r < 12; r++)
+                check(read_data_o[r] === (32'd1000 + (r + offset) % 4),
+                    "same-cycle WB data forwarding");
+        end
+
+        tick();
+        idle();
+        #1;
+
+
         rst_ni = 0;
         tick();
         check(ready_bits_o === '1 && read_data_o[0] === 0, "reset after activity");
-        
         finish_test("PRF");
     end
 

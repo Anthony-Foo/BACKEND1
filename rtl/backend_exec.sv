@@ -27,6 +27,8 @@ module backend_exec
     output logic [2:0]                early_r_valid_o,
     output logic [2:0]                early_r_to_e_fire_o,
     output renamed_uop_t              early_r_uop_o [3],
+    output logic [2:0]                early_e_valid_o,
+    output renamed_uop_t              early_e_uop_o [3],
 
     // PRF writes this cycle (to wakeup_select for late wakeup)
     output logic [PRF_WRITE_PORTS-1:0] prf_wb_valid_o,
@@ -77,6 +79,7 @@ module backend_exec
     logic [XLEN-1:0] wr3_data;
 
     // ---------- Execution lanes (ALU0, ALU1, ALU2, branch) ----------
+    logic              x_e_valid   [NUM_EXEC_LANES];
     renamed_uop_t      x_e_uop     [NUM_EXEC_LANES];   // Instruction at E
     logic [XLEN-1:0]   x_value     [NUM_EXEC_LANES];   // ALU or branch result
     logic [XLEN-1:0]   x_next_pc   [NUM_EXEC_LANES];   // Branch target
@@ -89,6 +92,7 @@ module backend_exec
     logic              x_r_valid   [NUM_EXEC_LANES];   // Instruction in R
     logic              x_r_fire    [NUM_EXEC_LANES];   // Instruction moving from R to E
     renamed_uop_t      x_r_uop     [NUM_EXEC_LANES];   // Instruction in R
+
 
     // Instantiate one pipeline lane per execution unit
     for (genvar n = 0; n < NUM_EXEC_LANES; n++) begin : g_lane
@@ -108,7 +112,7 @@ module backend_exec
             .r_psrc2_o      (prf_raddr[2*n+1]),
             .rs1_data_i     (prf_rdata[2*n]),
             .rs2_data_i     (prf_rdata[2*n+1]),
-            .e_v_o          (),
+            .e_v_o          (x_e_valid[n]),
             .e_uop_o        (x_e_uop[n]),
             .e_a_o          (byp_base[2*n]),
             .e_b_o          (byp_base[2*n+1]),
@@ -166,6 +170,8 @@ module backend_exec
         assign early_r_valid_o[n]     = x_r_valid[n];
         assign early_r_to_e_fire_o[n] = x_r_fire[n];
         assign early_r_uop_o[n]       = x_r_uop[n];
+        assign early_e_valid_o[n]     = x_e_valid[n];
+        assign early_e_uop_o[n]       = x_e_uop[n];
     end
 
     // ---------- Branch recovery ----------

@@ -26,6 +26,9 @@ module backend_top
     logic [2:0] early_r_to_e_fire;
     renamed_uop_t early_r_uop [3];
 
+    logic [2:0] early_e_valid;
+    renamed_uop_t early_e_uop [3];
+
     // Late wakeup
     logic [PRF_WRITE_PORTS-1:0] wb_valid;
     phys_reg_t wb_pdst [PRF_WRITE_PORTS];
@@ -136,6 +139,8 @@ module backend_top
         .r_valid_i(early_r_valid),
         .r_to_e_fire_i(early_r_to_e_fire),
         .r_uop_i(early_r_uop),
+        .e_valid_i(early_e_valid),
+        .e_uop_i(early_e_uop),
 
         // IQ entry removal mask
         .issue_grant_o(issue_grant),
@@ -198,6 +203,8 @@ module backend_top
         .early_r_valid_o(early_r_valid),
         .early_r_to_e_fire_o(early_r_to_e_fire),
         .early_r_uop_o(early_r_uop),
+        .early_e_valid_o(early_e_valid),
+        .early_e_uop_o(early_e_uop),
 
         // Late wakeup
         .prf_wb_valid_o(wb_valid),

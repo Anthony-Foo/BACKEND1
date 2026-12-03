@@ -36,6 +36,8 @@ module wakeup_select #(
     input logic [EARLY_PORTS-1:0] r_valid_i,
     input logic [EARLY_PORTS-1:0] r_to_e_fire_i,
     input rv32_ooo_pkg::renamed_uop_t r_uop_i [EARLY_PORTS],
+    input logic [EARLY_PORTS-1:0] e_valid_i,
+    input rv32_ooo_pkg::renamed_uop_t e_uop_i [EARLY_PORTS],
 
     // IQ entry removal mask
     output logic [IQ_DEPTH-1:0] issue_grant_o,
@@ -49,7 +51,8 @@ module wakeup_select #(
 
     logic squash;
 
-    logic [EARLY_PORTS-1:0] early_valid;
+    logic [EARLY_PORTS-1:0] early_r_valid;
+    logic [EARLY_PORTS-1:0] early_e_valid;
 
     logic [IQ_DEPTH-1:0] ready1_eff;
     logic [IQ_DEPTH-1:0] ready2_eff;
@@ -115,13 +118,21 @@ module wakeup_select #(
     always_comb begin
 
         for (int k = 0; k < EARLY_PORTS; k++) begin
-            early_valid[k] =
+            early_r_valid[k] =
                 early_enable_i &&
                 r_valid_i[k] &&
                 r_to_e_fire_i[k] &&
                 r_uop_i[k].has_destination &&
                 r_uop_i[k].pdst != '0 &&
                 r_uop_i[k].decoded.uop_class == UOP_ALU;
+            
+            early_e_valid[k] =
+                early_enable_i &&
+                e_valid_i[k] &&
+                !(squash && e_uop_i[k].under_unresolved_branch) &&
+                e_uop_i[k].has_destination &&
+                e_uop_i[k].pdst != '0 &&
+                e_uop_i[k].decoded.uop_class == UOP_ALU;
         end
 
         ready1_eff = src1_ready_i;
@@ -134,7 +145,7 @@ module wakeup_select #(
                  uop_i[i].decoded.uop_class == UOP_JUMP)) begin
 
                 for (int k = 0; k < EARLY_PORTS; k++) begin
-                    if (early_valid[k]) begin
+                    if (early_r_valid[k]) begin
 
                         if (uop_i[i].decoded.uses_rs1 &&
                             uop_i[i].psrc1 == r_uop_i[k].pdst)
@@ -142,6 +153,15 @@ module wakeup_select #(
 
                         if (uop_i[i].decoded.uses_rs2 &&
                             uop_i[i].psrc2 == r_uop_i[k].pdst)
+                            ready2_eff[i] = 1'b1;
+                    end
+                    if (early_e_valid[k]) begin
+                        if (uop_i[i].decoded.uses_rs1 &&
+                            uop_i[i].psrc1 == e_uop_i[k].pdst)
+                            ready1_eff[i] = 1'b1;
+
+                        if (uop_i[i].decoded.uses_rs2 &&
+                            uop_i[i].psrc2 == e_uop_i[k].pdst)
                             ready2_eff[i] = 1'b1;
                     end
                 end

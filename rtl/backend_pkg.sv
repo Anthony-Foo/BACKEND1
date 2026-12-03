@@ -14,6 +14,8 @@ package backend_pkg;
     localparam int unsigned LANE_ALU1 = 1;
     localparam int unsigned LANE_ALU2 = 2;
     localparam int unsigned LANE_BR   = 3;
+    localparam int unsigned LANE_MEM  = 4;    // mem/CSR lane
+    localparam int unsigned NUM_LANES = NUM_EXEC_LANES + 1;
 
     // PRF read ports
     // 0-7:   exec lanes, 2 per lane (see rd_a / rd_b)

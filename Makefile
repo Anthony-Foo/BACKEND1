@@ -47,7 +47,7 @@ define run_lint
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help setup files lint lint-all test-iq test-dispatch test-alu test-branch test-execution test-result-buffer test-prf waves clean test-backend-dispatch test-wakeup test-mi test-csr test-alberto test-completion-arbiter test-prf-ready-table
+.PHONY: help setup files lint lint-exec lint-all test-iq test-dispatch test-alu test-branch test-execution test-result-buffer test-prf waves clean test-backend-dispatch test-wakeup test-mi test-csr test-alberto test-completion-arbiter test-prf-ready-table
 
 help:
 	@echo 'ECE 180DA/DW - full backend RTL starter'
@@ -66,6 +66,7 @@ help:
 	@echo 'make test-csr        Run csr_control read/write/ACTIVATE tests'
 	@echo 'make test-alberto    Run memory_issue, csr_control and execution pipeline tests'
 	@echo 'make lint            Lint the issue-queue milestone'
+	@echo 'make lint-exec       Lint backend_exec (execution half)'
 	@echo 'make lint-all        Lint all RTL modules with backend_top'
 	@echo 'make waves           Produce issue queue VCD'
 	@echo 'make clean           Remove build/'
@@ -79,6 +80,9 @@ files:
 
 lint: setup
 	$(call run_lint,lint,tb_issue_queue,$(PKG) rtl/dispatch_control.sv rtl/issue_queue.sv tb/tb_issue_queue.sv)
+
+lint-exec: setup
+	$(call run_lint,lint_exec,backend_exec,$(COMMON) $(RTL_ALL))
 
 lint-all: setup
 	$(call run_lint,lint_all,backend_top,$(COMMON) $(RTL_ALL))

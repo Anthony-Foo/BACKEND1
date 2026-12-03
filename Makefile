@@ -3,6 +3,7 @@ VERILATOR ?= verilator
 OBJ_DIR := build
 COMMON := common/rv32_ooo_pkg.sv common/accelerator_pkg.sv common/frontend_backend_if.sv common/backend_memory_if.sv common/csr_accelerator_if.sv
 PKG := common/rv32_ooo_pkg.sv
+BACKEND_PKG := rtl/backend_pkg.sv
 RTL_ALL := rtl/backend_pkg.sv $(filter-out rtl/backend_pkg.sv,$(sort $(wildcard rtl/*.sv)))
 EXEC_RTL := rtl/backend_pkg.sv rtl/backend_lane.sv rtl/alu_unit.sv rtl/branch_unit.sv rtl/recovery_control.sv rtl/PRF_ready_table.sv rtl/bypass_network.sv rtl/result_buffer.sv
 VFLAGS := --sv --timing --assert -Wall -Wno-fatal -j 2
@@ -46,20 +47,21 @@ define run_lint
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help setup files lint lint-all test test-iq test-dispatch test-alu test-branch test-execution test-result-buffer test-prf waves clean test-backend-dispatch test-wakeup test-mi test-csr test-alberto
+.PHONY: help setup files lint lint-all test-iq test-dispatch test-alu test-branch test-execution test-result-buffer test-prf waves clean test-backend-dispatch test-wakeup test-mi test-csr test-alberto test-completion-arbiter test-prf-ready-table
 
 help:
 	@echo 'ECE 180DA/DW - full backend RTL starter'
 	@echo 'make setup           Fetch 4 official shared .sv files'
 	@echo 'make files           List every .sv in this project'
-	@echo 'make test            Run all unit and execution/dispatch integration tests'
 	@echo 'make test-iq         Run issue queue storage/reset test'
 	@echo 'make test-dispatch   Run dispatch prefix-acceptance test'
 	@echo 'make test-alu        Run three-ALU arithmetic and operand-mux tests'
 	@echo 'make test-branch     Run branch/jump conditions and targets tests'
 	@echo 'make test-execution  Run execution pipeline, forwarding and recovery tests'
-	@echo 'make test-result-buffer  Run completion backpressure/recovery tests'
+	@echo 'make test-result-buffer  Run ROB-indexed result buffer tests'
 	@echo 'make test-prf        Run combined PRF/readiness and speculation tests'
+	@echo 'make test-prf-ready-table  Run extra PRF write-through tests'
+	@echo 'make test-completion-arbiter  Run completion arbiter tests'
 	@echo 'make test-mi         Run memory_issue holding register tests'
 	@echo 'make test-csr        Run csr_control read/write/ACTIVATE tests'
 	@echo 'make test-alberto    Run memory_issue, csr_control and execution pipeline tests'
@@ -95,16 +97,22 @@ test-branch: setup
 	$(call run_test,branch,tb_branch_unit,$(PKG) rtl/branch_unit.sv tb/tb_branch_unit.sv)
 
 test-execution: setup
-	$(call run_test,execution,tb_execution_pipeline,$(PKG) $(EXEC_RTL) tb/tb_execution_pipeline.sv)
+	$(call run_test,execution,tb_execution_pipeline,$(PKG) $(EXEC_RTL) rtl/completion_arbiter.sv tb/tb_execution_pipeline.sv)
 
 test-result-buffer: setup
-	$(call run_test,result_buffer,tb_result_buffer,$(PKG) rtl/result_buffer.sv tb/tb_result_buffer.sv)
+	$(call run_test,result_buffer,tb_result_buffer,$(PKG) $(BACKEND_PKG) rtl/result_buffer.sv tb/tb_result_buffer.sv)
 
 test-prf: setup
-	$(call run_test,prf,tb_prf_ready_table,$(PKG) rtl/PRF_ready_table.sv tb/tb_prf_ready_table.sv)
+	$(call run_test,prf,tb_prf,$(PKG) rtl/PRF_ready_table.sv tb/tb_prf.sv)
+
+test-prf-ready-table: setup
+	$(call run_test,prf_ready_table,tb_prf_ready_table,$(PKG) rtl/PRF_ready_table.sv tb/tb_prf_ready_table.sv)
+
+test-completion-arbiter: setup
+	$(call run_test,completion_arbiter,tb_completion_arbiter,$(PKG) $(BACKEND_PKG) rtl/completion_arbiter.sv tb/tb_completion_arbiter.sv)
 
 test-backend-dispatch: setup
-	$(call run_test,backend_dispatch,tb_backend_dispatch,$(COMMON) rtl/dispatch_control.sv rtl/issue_queue.sv rtl/csr_control.sv rtl/backend_top.sv tb/tb_backend_dispatch.sv)
+	$(call run_test,backend_dispatch,tb_backend_dispatch,$(COMMON) $(RTL_ALL) tb/tb_backend_dispatch.sv)
 
 test-wakeup: setup
 	$(call run_test,wakeup,tb_wakeup_select,$(PKG) rtl/wakeup_select.sv tb/tb_wakeup_select.sv)
@@ -117,9 +125,6 @@ test-csr: setup
 
 # All tests covering Alberto's modules (lane + recovery are covered by test-execution)
 test-alberto: test-mi test-csr test-execution
-
-test: test-iq test-dispatch test-alu test-branch test-execution test-result-buffer test-prf test-wakeup test-backend-dispatch test-mi test-csr
-	@echo "== ALL TESTS PASSED =="
 
 waves: setup
 	@$(MAKE) --no-print-directory test-iq

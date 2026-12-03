@@ -1,7 +1,5 @@
 `timescale 1ns/1ps
 
-// Combined PRF/readiness implementation. This replaces the earlier standalone
-// physical_regfile; execution writes use wb_* and carry their live speculation bit.
 module physical_regfile #(
     parameter int unsigned READ_PORTS = 12,
     parameter int unsigned WRITE_PORTS = 4
@@ -119,11 +117,7 @@ module physical_regfile #(
         dispatch_ready_bits_o[0] = 1'b1;
     end
 
-    // Combinational read, including write-through for an R-stage consumer
-    // sampling on the same edge that its producer writes in W. W->E forwarding
-    // handles the following consumer spacing; it cannot repair this R/W case
-    // after the producer has left W. Use accepted writes so squashed values and
-    // p0 never enter either the register file or its read bypass.
+    // Combinational read
     always_comb begin
         for (int r = 0; r < READ_PORTS; r++) begin
             if (read_addr_i[r] == '0)
@@ -132,12 +126,6 @@ module physical_regfile #(
                 read_data_o[r] = entries_q[read_addr_i[r]].spec_data;
             else
                 read_data_o[r] = entries_q[read_addr_i[r]].data;
-
-            // Same priority as the sequential write update: later ports win.
-            for (int w = 0; w < WRITE_PORTS; w++) begin
-                if (wb_accept_o[w] && wb_pdst_i[w] == read_addr_i[r])
-                    read_data_o[r] = wb_data_i[w];
-            end
         end
     end
 endmodule

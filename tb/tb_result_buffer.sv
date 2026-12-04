@@ -53,7 +53,7 @@ module tb_result_buffer;
     endfunction
 
     task automatic finish_test(input string name);
-        $display("PASS %s (%0d checks)", name);
+        $display("PASS %s", name);
         $finish;
     endtask
 

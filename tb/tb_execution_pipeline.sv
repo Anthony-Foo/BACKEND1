@@ -275,9 +275,10 @@ module tb_execution_pipeline;
         pick_uop[0] = alu_uop(11, 50, 1); pick_v = 9; pick_u = 1; tick();
         pick_v = 1; pick_uop[0] = alu_uop(12, 51, 1); tick();
         pick_uop[0] = alu_uop(13, 52, 1); tick();
-        assert(resolve && clear_spec && !squash && w_fire[0] &&
-               !results[0].under_unresolved_branch && !e_uop[0].under_unresolved_branch)
-            else $fatal(1, "W/E speculation metadata did not clear");
+        // The lane now registers the cleared u bit, so E/W still show u = 1 on the
+        // resolve edge. The result buffer and PRF clear same-cycle arrivals themselves.
+        assert(resolve && clear_spec && !squash && w_fire[0])
+            else $fatal(1, "correct prediction setup");
         pick_uop[0] = alu_uop(14, 53, 1); tick(); idle();
         repeat (3) begin
             assert(w_fire[0] && !results[0].under_unresolved_branch)

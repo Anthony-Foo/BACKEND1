@@ -61,37 +61,20 @@ module wakeup_select #(
     logic [IQ_DEPTH-1:0] branch_eligible;
     logic [IQ_DEPTH-1:0] mem_eligible;
 
-    logic [IQ_DEPTH-1:0] alu_leftover;
+    logic [IQ_DEPTH-1:0] older [IQ_DEPTH];
+    logic [IQ_DEPTH-1:0] older_alu [IQ_DEPTH];
+    logic [2:0] alu_rank [IQ_DEPTH];
 
     logic branch_writes;
 
     rob_tag_flat_t entry_age [IQ_DEPTH];
 
-    int alu_pick [3];
-    int branch_pick;
-    int mem_pick;
+    logic [IQ_DEPTH-1:0] alu_pick [3];
+    logic [IQ_DEPTH-1:0] branch_pick;
+    logic [IQ_DEPTH-1:0] mem_pick;
+    logic [IQ_DEPTH-1:0] lane_pick [5];
 
     assign squash = branch_resolve_valid_i && branch_mispredict_i;
-
-    function automatic int oldest_ready(
-        input logic [IQ_DEPTH-1:0] mask,
-        input rob_tag_flat_t ages [IQ_DEPTH]
-    );
-        int best;
-        rob_tag_flat_t best_age;
-
-        best = -1;
-        best_age = '1;
-
-        for (int i = 0; i < IQ_DEPTH; i++) begin
-            if (mask[i] && (best < 0 || ages[i] < best_age)) begin
-                best = i;
-                best_age = ages[i];
-            end
-        end
-        return best;
-
-    endfunction
 
 // Writeback wakeup (beats ready table by 1 cycle)
     always_comb begin
@@ -213,56 +196,104 @@ module wakeup_select #(
 
 // Oldest eligible instruction selection for each functional unit
     always_comb begin
-        branch_writes = 1'b0;
+        for (int i = 0; i < IQ_DEPTH; i++) begin
+            older[i][i] = 1'b0;
 
-        // Unavailable branches must neither leave the IQ nor reserve ALU2's
-        // shared write port for a jump that cannot issue.
-        branch_pick = branch_ready_i ? oldest_ready(branch_eligible, entry_age) : -1;
-
-        if (branch_pick >= 0) begin
-        branch_writes = uop_i[branch_pick].has_destination && uop_i[branch_pick].pdst != '0;
-        end
-
-        alu_leftover = alu_eligible;
-        for (int a = 0; a < 3; a++) begin
-            alu_pick[a] = -1;
-            if (alu_ready_i[a] && !(branch_writes && a==2)) begin
-                alu_pick[a] = oldest_ready(alu_leftover, entry_age);
-                if (alu_pick[a] >= 0)
-                    alu_leftover[alu_pick[a]] = 1'b0;
+            for (int j = i + 1; j < IQ_DEPTH; j++) begin
+                older[i][j] = entry_age[j] < entry_age[i];
+                older[j][i] = !older[i][j];
             end
-        end
-
-        mem_pick = oldest_ready(mem_eligible, entry_age);
-
-        issue_grant_o = '0;
-        issue_valid_o = '0;
-
-        for (int lane = 0; lane < 5; lane++)
-            issue_idx_o[lane] = '0;
-
-        // ALU lanes: 0, 1, 2.
-        for (int a = 0; a < 3; a++) begin
-            if (alu_pick[a] >= 0) begin
-                issue_valid_o[a] = 1'b1;
-                issue_idx_o[a] = IQ_IDX_W'(alu_pick[a]);
-                issue_grant_o[alu_pick[a]] = 1'b1;
-            end
-        end
-
-        // Branch lane: 3.
-        if (branch_pick >= 0) begin
-            issue_valid_o[3] = 1'b1;
-            issue_idx_o[3] = IQ_IDX_W'(branch_pick);
-            issue_grant_o[branch_pick] = 1'b1;
-        end
-
-        // Memory/CSR lane: 4.
-        if (mem_pick >= 0) begin
-            issue_valid_o[4] = 1'b1;
-            issue_idx_o[4] = IQ_IDX_W'(mem_pick);
-            issue_grant_o[mem_pick] = 1'b1;
         end
     end
 
+    function automatic logic [2:0] count_older(
+        input logic [IQ_DEPTH-1:0] mask
+    );
+        localparam int LEVELS = $clog2(IQ_DEPTH);
+        localparam int WIDTH = 1 << LEVELS;
+
+        logic [2:0] count [LEVELS+1][WIDTH];
+        logic [2:0] left, right;
+
+        // Each bit starts as a group containing zero or one older ALU.
+        for (int i = 0; i < IQ_DEPTH; i++)
+            count[0][i] = mask[i] ? 3'b010 : 3'b001;
+
+        // Pad unused positions when IQ_DEPTH is not a power of two.
+        for (int i = IQ_DEPTH; i < WIDTH; i++)
+            count[0][i] = 3'b001;
+
+        // Merge pairs of groups. For 16 entries, there are 8, 4, 2, then 1.
+        for (int level = 1; level <= LEVELS; level++) begin
+            for (int i = 0; i < (WIDTH >> level); i++) begin
+                left  = count[level-1][2*i];
+                right = count[level-1][2*i+1];
+
+                // Bit n is set when the two groups contain exactly n ones.
+                count[level][i][0] = left[0] && right[0];
+
+                count[level][i][1] = (left[1] && right[0]) ||
+                                     (left[0] && right[1]);
+
+                count[level][i][2] = (left[2] && right[0]) ||
+                                     (left[1] && right[1]) ||
+                                     (left[0] && right[2]);
+            end
+        end
+
+        return count[LEVELS][0];
+    endfunction
+
+    // Select oldest eligible instructions
+    always_comb begin
+        branch_writes = 1'b0;
+
+        for (int i = 0; i < IQ_DEPTH; i++) begin
+
+            // Select oldest eligible ALU instructions
+            older_alu[i] = older[i] & alu_eligible;
+            alu_rank[i] = count_older(older_alu[i]);
+            alu_pick[0][i] = alu_eligible[i] && alu_rank[i][0];
+            alu_pick[1][i] = alu_eligible[i] && alu_rank[i][1];
+            alu_pick[2][i] = alu_eligible[i] && alu_rank[i][2];
+
+            branch_pick[i] = branch_ready_i && branch_eligible[i] && ((older[i] & branch_eligible) == '0);
+            mem_pick[i] = mem_eligible[i] && ((older[i] & mem_eligible) == '0);
+
+            if (branch_pick[i] && uop_i[i].has_destination && uop_i[i].pdst != '0)
+                branch_writes = 1'b1;
+        end
+    end
+
+    // Assign lanes and generate issue outputs
+    always_comb begin
+        
+        int next_pick;
+
+        next_pick = 0;
+        for (int a = 0; a < 3; a++) begin
+            lane_pick[a] = '0;
+
+            if (alu_ready_i[a] && !(a == 2 && branch_writes)) begin
+                lane_pick[a] = alu_pick[next_pick];
+                next_pick++;
+            end
+        end
+
+        lane_pick[3] = branch_pick;
+        lane_pick[4] = mem_pick;
+
+        issue_grant_o = '0;
+
+        for (int lane = 0; lane < 5; lane++) begin
+            issue_grant_o = issue_grant_o | lane_pick[lane];
+            issue_valid_o[lane] = lane_pick[lane] != '0;
+            issue_idx_o[lane] = '0;
+
+            for (int i = 0; i < IQ_DEPTH; i++) begin
+                if (lane_pick[lane][i])
+                    issue_idx_o[lane] |= IQ_IDX_W'(i);
+            end
+        end
+    end
 endmodule

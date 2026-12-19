@@ -31,7 +31,6 @@ Verified using Ubuntu 22.04.3/WSL, Bash, Verilator 5.052, GNU Make 4.3, and g++ 
 ```bash
 git clone https://github.com/Anthony-Foo/BACKEND1.git
 cd BACKEND1
-git checkout 08c2572af5c171bf4760ec792127a07596a08197
 make -k test-units test-backend-top lint-exec lint-all
 ```
 

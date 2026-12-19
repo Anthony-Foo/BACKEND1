@@ -1,6 +1,6 @@
 # ECE 180DA/DW — Out-of-Order Backend
 
-This repository contains Backend1's SystemVerilog implementation of the backend for the RV32I out-of-order processor. The backend handles instruction dispatch, dependency tracking, scheduling, execution, writeback, and completion.
+This repository contains our team's (BACKEND1) SystemVerilog implementation of the backend for the RV32I out-of-order processor.
 
 ## Architecture
 
@@ -22,4 +22,19 @@ This repository contains Backend1's SystemVerilog implementation of the backend 
 
 ## Integration
 
-The backend is integrated through `backend_top.sv` using the shared interfaces provided in the [course repository](https://github.com/nader-sehat/UCLA-ECE-180DA-DW-2026/tree/main/OoOFinalProject-Files/common). Backend-level verification is performed independently of full-processor integration.
+The backend is integrated through `backend_top.sv` using the shared interfaces provided in the course repository.
+
+## Reproducing the Tests
+
+Verified using Ubuntu 22.04.3/WSL, Bash, Verilator 5.052, GNU Make 4.3, and g++ 11.4.0. To reproduce the tested revision:
+
+```bash
+git clone https://github.com/Anthony-Foo/BACKEND1.git
+cd BACKEND1
+git checkout 08c2572af5c171bf4760ec792127a07596a08197
+make -k test-units test-backend-top lint-exec lint-all
+```
+
+This runs all 16 testbenches and two lint checks.
+
+Build and simulation logs are saved to `build/<name>/build.log` and `build/<name>/sim.log`. Lint logs are saved to `build/lint_exec.log` and `build/lint_all.log`.
